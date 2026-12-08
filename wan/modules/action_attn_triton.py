@@ -7,6 +7,7 @@ K/V outer loop and zero atomicAdd in backward, making both forward and backward
 100% deterministic and ~10x-45x faster than FA2/FA3 128x128 tile kernels on H20.
 """
 import math
+import os
 import torch
 import triton
 import triton.language as tl
@@ -21,6 +22,7 @@ def _tiny_seq_attn_fwd_kernel(
     so_b, so_l, so_h, so_d,
     H, Lq, Lk,
     sm_scale,
+    SAVE_LSE: tl.constexpr,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     HEAD_DIM: tl.constexpr,
@@ -58,8 +60,9 @@ def _tiny_seq_attn_fwd_kernel(
     o_ptrs = O_ptr + b * so_b + h * so_h + offs_m[:, None] * so_l + offs_d[None, :] * so_d
     tl.store(o_ptrs, o.to(q.dtype), mask=mask_m[:, None])
 
-    lse_ptrs = LSE_ptr + pid * Lq + offs_m
-    tl.store(lse_ptrs, lse, mask=mask_m)
+    if SAVE_LSE:
+        lse_ptrs = LSE_ptr + pid * Lq + offs_m
+        tl.store(lse_ptrs, lse, mask=mask_m)
 
 
 @triton.jit
@@ -142,6 +145,7 @@ def tiny_seq_attn_fwd(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> tupl
         o.stride(0), o.stride(1), o.stride(2), o.stride(3),
         H, Lq, Lk,
         sm_scale,
+        SAVE_LSE=True,
         BLOCK_M=bm, BLOCK_N=bn, HEAD_DIM=64,
         num_warps=nw, num_stages=1,
     )
@@ -208,7 +212,95 @@ def _backward(ctx, do, _dlse):
 tiny_seq_attn_fwd.register_autograd(_backward, setup_context=_setup_context)
 
 
-def tiny_seq_attn(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+class _TinySeqAttnTFirstFn(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, q, k, v):
+        B, Lq, H, D = q.shape
+        Lk = k.shape[1]
+        assert D == 64 and Lq <= 32 and Lk <= 32
+        o = torch.empty((Lq, B, H, D), device=q.device, dtype=q.dtype)
+        o_view = o.transpose(0, 1)  # [B, Lq, H, D]
+        lse = torch.empty((B, H, Lq), device=q.device, dtype=torch.float32)
+        sm_scale = 1.0 / math.sqrt(D)
+        bm, bn, nw = _choose_block_mn(Lq, Lk)
+        _tiny_seq_attn_fwd_kernel[(B * H,)](
+            q, k, v, o_view, lse,
+            q.stride(0), q.stride(1), q.stride(2), q.stride(3),
+            k.stride(0), k.stride(1), k.stride(2), k.stride(3),
+            v.stride(0), v.stride(1), v.stride(2), v.stride(3),
+            o_view.stride(0), o_view.stride(1), o_view.stride(2), o_view.stride(3),
+            H, Lq, Lk,
+            sm_scale,
+            SAVE_LSE=True,
+            BLOCK_M=bm, BLOCK_N=bn, HEAD_DIM=64,
+            num_warps=nw, num_stages=1,
+        )
+        ctx.save_for_backward(q, k, v, o_view, lse)
+        return o
+
+    @staticmethod
+    def backward(ctx, do):
+        q, k, v, o_view, lse = ctx.saved_tensors
+        do_view = do.transpose(0, 1)  # [B, Lq, H, D]
+        B, Lq, H, D = q.shape
+        Lk = k.shape[1]
+        dq = torch.empty((B, Lq, H, D), device=q.device, dtype=q.dtype)
+        dk = torch.empty((B, Lk, H, D), device=k.device, dtype=k.dtype)
+        dv = torch.empty((B, Lk, H, D), device=v.device, dtype=v.dtype)
+        sm_scale = 1.0 / math.sqrt(D)
+        bm, bn, nw = _choose_block_mn(Lq, Lk)
+        _tiny_seq_attn_bwd_kernel[(B * H,)](
+            q, k, v, o_view, do_view, lse,
+            dq, dk, dv,
+            q.stride(0), q.stride(1), q.stride(2), q.stride(3),
+            k.stride(0), k.stride(1), k.stride(2), k.stride(3),
+            v.stride(0), v.stride(1), v.stride(2), v.stride(3),
+            o_view.stride(0), o_view.stride(1), o_view.stride(2), o_view.stride(3),
+            do_view.stride(0), do_view.stride(1), do_view.stride(2), do_view.stride(3),
+            dq.stride(0), dq.stride(1), dq.stride(2), dq.stride(3),
+            dk.stride(0), dk.stride(1), dk.stride(2), dk.stride(3),
+            dv.stride(0), dv.stride(1), dv.stride(2), dv.stride(3),
+            H, Lq, Lk,
+            sm_scale,
+            BLOCK_M=bm, BLOCK_N=bn, HEAD_DIM=64,
+            num_warps=nw, num_stages=1,
+        )
+        return dq, dk, dv
+
+
+def tiny_seq_attn(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, out_t_first: bool = False
+) -> torch.Tensor:
     """Stride-aware fused deterministic Triton attention for D=64, Lq<=32, Lk<=32."""
+    if out_t_first or (
+        os.environ.get("FORGEWM_DMD_OPT_FUSED_OPS", "0") == "1"
+        and not (torch.is_grad_enabled() and (q.requires_grad or k.requires_grad or v.requires_grad))
+    ):
+        if torch.is_grad_enabled() and (q.requires_grad or k.requires_grad or v.requires_grad):
+            return _TinySeqAttnTFirstFn.apply(q, k, v)
+        B, Lq, H, D = q.shape
+        Lk = k.shape[1]
+        assert D == 64 and Lq <= 32 and Lk <= 32
+        if out_t_first:
+            o = torch.empty((Lq, B, H, D), device=q.device, dtype=q.dtype)
+            o_view = o.transpose(0, 1)
+        else:
+            o = torch.empty((B, Lq, H, D), device=q.device, dtype=q.dtype)
+            o_view = o
+        sm_scale = 1.0 / math.sqrt(D)
+        bm, bn, nw = _choose_block_mn(Lq, Lk)
+        _tiny_seq_attn_fwd_kernel[(B * H,)](
+            q, k, v, o_view, o_view,
+            q.stride(0), q.stride(1), q.stride(2), q.stride(3),
+            k.stride(0), k.stride(1), k.stride(2), k.stride(3),
+            v.stride(0), v.stride(1), v.stride(2), v.stride(3),
+            o_view.stride(0), o_view.stride(1), o_view.stride(2), o_view.stride(3),
+            H, Lq, Lk,
+            sm_scale,
+            SAVE_LSE=False,
+            BLOCK_M=bm, BLOCK_N=bn, HEAD_DIM=64,
+            num_warps=nw, num_stages=1,
+        )
+        return o
     o, _ = tiny_seq_attn_fwd(q, k, v)
     return o

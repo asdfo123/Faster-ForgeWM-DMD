@@ -357,10 +357,23 @@ class WanDiffusionWrapper(nn.Module):
 
     def _convert_flow_pred_to_x0(self, flow_pred: torch.Tensor, xt: torch.Tensor, timestep: torch.Tensor) -> torch.Tensor:
         original_dtype = flow_pred.dtype
-        flow_pred, xt, sigmas, timesteps = map(
-            lambda x: x.double().to(flow_pred.device),
-            [flow_pred, xt, self.scheduler.sigmas, self.scheduler.timesteps],
-        )
+        if os.environ.get("FORGEWM_DMD_OPT_FUSED_OPS", "0") == "1" and flow_pred.is_cuda:
+            dev = flow_pred.device
+            cache_key = (self.scheduler.sigmas.data_ptr(), self.scheduler.timesteps.data_ptr(), str(dev))
+            cached = getattr(self, "_sched_f64_cache", None)
+            if cached is None or cached[0] != cache_key:
+                sigmas = self.scheduler.sigmas.double().to(dev)
+                timesteps = self.scheduler.timesteps.double().to(dev)
+                self._sched_f64_cache = (cache_key, sigmas, timesteps)
+            else:
+                sigmas, timesteps = cached[1], cached[2]
+            flow_pred = flow_pred.double()
+            xt = xt.double()
+        else:
+            flow_pred, xt, sigmas, timesteps = map(
+                lambda x: x.double().to(flow_pred.device),
+                [flow_pred, xt, self.scheduler.sigmas, self.scheduler.timesteps],
+            )
 
         timestep_id = torch.argmin(
             (timesteps.unsqueeze(0) - timestep.unsqueeze(1)).abs(), dim=1)

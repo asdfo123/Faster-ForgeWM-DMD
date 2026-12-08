@@ -6,6 +6,11 @@ import torch
 import torch.nn as nn
 from .posemb_layers import apply_rotary_emb, get_nd_rotary_pos_embed
 from .action_attn_triton import tiny_seq_attn
+from .fused_ops_triton import (
+    fused_action_norm_rope_1d,
+    fused_action_qk_norm_rope_1d,
+    get_cached_action_rope_1d_cos_sin,
+)
 import math
 from torch.nn.attention.flex_attention import flex_attention
 
@@ -208,21 +213,154 @@ class ActionModule(nn.Module):
 
         # Defined freqs_cis early so it's available for both mouse and keyboard
         freqs_cis = (self.freqs_cos, self.freqs_sin)
+        use_fused_ops = os.environ.get("FORGEWM_DMD_OPT_FUSED_OPS", "0") == "1" and x.is_cuda
+        use_action_attn = os.environ.get("FORGEWM_DMD_OPT_ACTION_ATTN", "0") == "1"
+        if use_fused_ops:
+            cos_gpu, sin_gpu = get_cached_action_rope_1d_cos_sin(self.freqs_cos, self.freqs_sin, x.device)
 
         if not ((N_feats == tt and ((is_causal and kv_cache_mouse == None) or not is_causal)) or ((N_frames - 1) // self.vae_time_compression_ratio + 1 == start_frame + num_frame_per_block and is_causal)):
             if os.environ.get("RANK", "0") == "0":
                 print(f"[DEBUG action_module assert] N_frames={N_frames} N_feats={N_feats} tt={tt} start_frame={start_frame} num_frame_per_block={num_frame_per_block} is_causal={is_causal} kv_cache_mouse_is_None={kv_cache_mouse is None}", flush=True)
         assert (N_feats == tt and ((is_causal and kv_cache_mouse == None) or not is_causal)) or ((N_frames - 1) // self.vae_time_compression_ratio + 1 == start_frame + num_frame_per_block and is_causal)
-        
-        if self.enable_mouse and mouse_condition is not None:
+
+        pad_t = self.vae_time_compression_ratio * self.windows_size
+        tt_i = int(tt)
+        S_spatial = int(th) * int(tw)
+        use_fused_mouse = (
+            use_fused_ops and use_action_attn
+            and self.enable_mouse and mouse_condition is not None
+            and B == 1 and tt_i <= 32
+            and isinstance(self.img_attn_q_norm, WanRMSNorm)
+            and isinstance(self.img_attn_k_norm, WanRMSNorm)
+            and ((not is_causal) or (kv_cache_mouse is not None))
+        )
+
+        if use_fused_mouse:
+            B, N_frames, C = mouse_condition.shape
+            pad = mouse_condition[:, 0:1, :].expand(-1, pad_t, -1)
+            mc = torch.cat([pad, mouse_condition], dim=1)
+            stride = self.vae_time_compression_ratio
+            if is_causal and kv_cache_mouse is not None:
+                s0 = stride * (N_feats - num_frame_per_block - self.windows_size) + pad_t
+                group_frame_count = num_frame_per_block
+                mc_slice = mc[:, s0 : s0 + (group_frame_count - 1) * stride + pad_t, :]
+            else:
+                group_frame_count = N_feats
+                mc_slice = mc[:, : (group_frame_count - 1) * stride + pad_t, :]
+            gm_flat = mc_slice.unfold(1, pad_t, stride).transpose(2, 3).reshape(B, group_frame_count, pad_t * C)
+
+            S = S_spatial
+            img_dim = x.shape[-1]
+            if (
+                group_frame_count * S >= 8192
+                and isinstance(self.mouse_mlp, nn.Sequential)
+                and len(self.mouse_mlp) == 4
+                and isinstance(self.mouse_mlp[0], nn.Linear)
+            ):
+                lin0 = self.mouse_mlp[0]
+                w0 = lin0.weight
+                h = torch.nn.functional.linear(x, w0[:, :img_dim], lin0.bias).view(1, group_frame_count, S, -1)
+                h = h + torch.nn.functional.linear(gm_flat, w0[:, img_dim:]).unsqueeze(2)
+                h = self.mouse_mlp[3](self.mouse_mlp[2](self.mouse_mlp[1](h)))
+            else:
+                gm_exp = gm_flat.unsqueeze(2).expand(1, group_frame_count, S, pad_t * C)
+                h = self.mouse_mlp(torch.cat([x.view(1, group_frame_count, S, img_dim), gm_exp], dim=-1))
+
+            mouse_qkv = self.t_qkv(h)
+            H = self.heads_num
+            D = mouse_qkv.shape[-1] // (3 * H)
+            q_raw, k_raw, v_raw = mouse_qkv.view(group_frame_count, S, 3, H, D).unbind(2)
+            cos_m = cos_gpu[start_frame : start_frame + group_frame_count]
+            sin_m = sin_gpu[start_frame : start_frame + group_frame_count]
+
+            if is_causal:
+                q, k = fused_action_qk_norm_rope_1d(
+                    q_raw, k_raw, cos_m, sin_m, self.img_attn_q_norm.eps,
+                    in_t_first=True, out_t_first=False,
+                )
+                current_start = start_frame
+                current_end = current_start + q.shape[1]
+                assert q.shape[1] == num_frame_per_block
+                sink_size = 0
+                max_attention_size = self.local_attn_size if self.local_attn_size != -1 else 15
+                sink_tokens = sink_size * 1
+                kv_cache_size = kv_cache_mouse["k"].shape[1]
+                num_new_tokens = q.shape[1]
+
+                idx_state_m = kv_cache_mouse.get("idx_state", None)
+                if idx_state_m is not None:
+                    g_end_m = idx_state_m.global_end
+                    l_end_m = idx_state_m.local_end
+                    if self.local_attn_size != -1 and (current_end > g_end_m) and (num_new_tokens + l_end_m > kv_cache_size):
+                        num_evicted_tokens = num_new_tokens + l_end_m - kv_cache_size
+                        num_rolled_tokens = l_end_m - num_evicted_tokens - sink_tokens
+                        kv_cache_mouse["k"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                            kv_cache_mouse["k"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                        kv_cache_mouse["v"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                            kv_cache_mouse["v"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                        local_end_index = l_end_m + current_end - g_end_m - num_evicted_tokens
+                        local_start_index = local_end_index - num_new_tokens
+                    else:
+                        local_end_index = l_end_m + current_end - g_end_m
+                        local_start_index = local_end_index - num_new_tokens
+                elif self.local_attn_size != -1 and (current_end > kv_cache_mouse["global_end_index"].item()) and (
+                    num_new_tokens + kv_cache_mouse["local_end_index"].item() > kv_cache_size):
+                    num_evicted_tokens = num_new_tokens + kv_cache_mouse["local_end_index"].item() - kv_cache_size
+                    num_rolled_tokens = kv_cache_mouse["local_end_index"].item() - num_evicted_tokens - sink_tokens
+                    kv_cache_mouse["k"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                        kv_cache_mouse["k"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                    kv_cache_mouse["v"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                        kv_cache_mouse["v"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                    local_end_index = kv_cache_mouse["local_end_index"].item() + current_end - \
+                        kv_cache_mouse["global_end_index"].item() - num_evicted_tokens
+                    local_start_index = local_end_index - num_new_tokens
+                else:
+                    local_end_index = kv_cache_mouse["local_end_index"].item() + current_end - kv_cache_mouse["global_end_index"].item()
+                    local_start_index = local_end_index - num_new_tokens
+                kv_cache_mouse["k"][:, local_start_index:local_end_index] = k
+                kv_cache_mouse["v"][:, local_start_index:local_end_index] = v_raw.transpose(0, 1)
+
+                _km = kv_cache_mouse["k"][:, max(0, local_end_index - max_attention_size):local_end_index]
+                _vm = kv_cache_mouse["v"][:, max(0, local_end_index - max_attention_size):local_end_index]
+                if torch.is_grad_enabled():
+                    _km = _km.clone()
+                    _vm = _vm.clone()
+                if D == 64 and _km.shape[1] <= 32 and q.dtype == _km.dtype == _vm.dtype:
+                    attn = tiny_seq_attn(q, _km, _vm, out_t_first=True).reshape(1, group_frame_count * S, H * D)
+                elif FLASH_ATTN_3_AVAILABLE:
+                    attn_res = flash_attn_interface.flash_attn_func(q, _km, _vm)
+                    attn_st = attn_res[0] if isinstance(attn_res, tuple) else attn_res
+                    attn = attn_st.transpose(0, 1).contiguous().reshape(1, group_frame_count * S, H * D)
+                else:
+                    attn = flash_attn_func(q, _km, _vm).transpose(0, 1).contiguous().reshape(1, group_frame_count * S, H * D)
+                if idx_state_m is not None:
+                    idx_state_m.global_end = current_end
+                    idx_state_m.local_end = local_end_index
+                else:
+                    kv_cache_mouse["global_end_index"].fill_(current_end)
+                    kv_cache_mouse["local_end_index"].fill_(local_end_index)
+            else:
+                q, k = fused_action_qk_norm_rope_1d(
+                    q_raw, k_raw, cos_m, sin_m, self.img_attn_q_norm.eps,
+                    in_t_first=True, out_t_first=True,
+                )
+                if D == 64 and q.dtype == k.dtype == v_raw.dtype:
+                    attn = tiny_seq_attn(
+                        q.transpose(0, 1), k.transpose(0, 1), v_raw.transpose(0, 1),
+                        out_t_first=True,
+                    ).reshape(1, group_frame_count * S, H * D)
+                else:
+                    attn = flash_attn_func(
+                        q.transpose(0, 1).contiguous(),
+                        k.transpose(0, 1).contiguous(),
+                        v_raw.transpose(0, 1).contiguous(),
+                    ).transpose(0, 1).contiguous().reshape(1, group_frame_count * S, H * D)
+
+            attn = self.proj_mouse(attn)
+            hidden_states = x + attn
+        elif self.enable_mouse and mouse_condition is not None:
             hidden_states = rearrange(x, "B (T S) C -> (B S) T C", T=tt, S=th*tw) # 65*272*480 -> 17*(272//16)*(480//16) -> 8670
             B, N_frames, C = mouse_condition.shape
-        else:
-            hidden_states = x
-        # padding
-        
-        pad_t = self.vae_time_compression_ratio * self.windows_size
-        if self.enable_mouse and mouse_condition is not None:
             pad = mouse_condition[:, 0:1, :].expand(-1, pad_t, -1)
             mouse_condition = torch.cat([pad, mouse_condition], dim=1)
             if is_causal and kv_cache_mouse is not None: 
@@ -338,7 +476,7 @@ class ActionModule(nn.Module):
                         _km = _km.clone()
                         _vm = _vm.clone()
                     if (
-                        os.environ.get("FORGEWM_DMD_OPT_ACTION_ATTN", "0") == "1"
+                        use_action_attn
                         and q.is_cuda and q.shape[-1] == 64
                         and q.shape[1] <= 32 and _km.shape[1] <= 32
                         and q.dtype == _km.dtype == _vm.dtype
@@ -360,7 +498,7 @@ class ActionModule(nn.Module):
                         kv_cache_mouse["local_end_index"].fill_(local_end_index)
             else:
                 if (
-                    os.environ.get("FORGEWM_DMD_OPT_ACTION_ATTN", "0") == "1"
+                    use_action_attn
                     and q.is_cuda and q.shape[-1] == 64
                     and q.shape[1] <= 32 and k.shape[1] <= 32
                     and q.dtype == k.dtype == v.dtype
@@ -380,19 +518,32 @@ class ActionModule(nn.Module):
             attn = self.proj_mouse(attn)
             
             hidden_states = hidden_states + attn
+        else:
+            hidden_states = x
         
         if self.enable_keyboard and keyboard_condition is not None:
             pad = keyboard_condition[:, 0:1, :].expand(-1, pad_t, -1)
             keyboard_condition = torch.cat([pad, keyboard_condition], dim=1)
-            if is_causal and kv_cache_keyboard is not None:
-                keyboard_condition = keyboard_condition[:, self.vae_time_compression_ratio*(N_feats - num_frame_per_block - self.windows_size) + pad_t:, :] # keyboard_condition[:, self.vae_time_compression_ratio*(start_frame - self.windows_size) + pad_t:start_frame * self.vae_time_compression_ratio + pad_t,:]
-                keyboard_condition = self.keyboard_embed(keyboard_condition)
-                group_keyboard = [keyboard_condition[:, self.vae_time_compression_ratio*(i - self.windows_size) + pad_t:i * self.vae_time_compression_ratio + pad_t,:] for i in range(num_frame_per_block)]
+            if use_fused_ops:
+                stride = self.vae_time_compression_ratio
+                if is_causal and kv_cache_keyboard is not None:
+                    s0 = stride * (N_feats - num_frame_per_block - self.windows_size) + pad_t
+                    gk_count = num_frame_per_block
+                    kc = self.keyboard_embed(keyboard_condition[:, s0 : s0 + (gk_count - 1) * stride + pad_t, :])
+                else:
+                    gk_count = N_feats
+                    kc = self.keyboard_embed(keyboard_condition[:, : (gk_count - 1) * stride + pad_t, :])
+                group_keyboard = kc.unfold(1, pad_t, stride).transpose(2, 3).reshape(kc.shape[0], gk_count, -1)
             else:
-                keyboard_condition = self.keyboard_embed(keyboard_condition)
-                group_keyboard = [keyboard_condition[:, self.vae_time_compression_ratio*(i - self.windows_size) + pad_t:i * self.vae_time_compression_ratio + pad_t,:] for i in range(N_feats)]
-            group_keyboard = torch.stack(group_keyboard, dim = 1) # B F RW C
-            group_keyboard = group_keyboard.reshape(shape=(group_keyboard.shape[0],group_keyboard.shape[1],-1))
+                if is_causal and kv_cache_keyboard is not None:
+                    keyboard_condition = keyboard_condition[:, self.vae_time_compression_ratio*(N_feats - num_frame_per_block - self.windows_size) + pad_t:, :] # keyboard_condition[:, self.vae_time_compression_ratio*(start_frame - self.windows_size) + pad_t:start_frame * self.vae_time_compression_ratio + pad_t,:]
+                    keyboard_condition = self.keyboard_embed(keyboard_condition)
+                    group_keyboard = [keyboard_condition[:, self.vae_time_compression_ratio*(i - self.windows_size) + pad_t:i * self.vae_time_compression_ratio + pad_t,:] for i in range(num_frame_per_block)]
+                else:
+                    keyboard_condition = self.keyboard_embed(keyboard_condition)
+                    group_keyboard = [keyboard_condition[:, self.vae_time_compression_ratio*(i - self.windows_size) + pad_t:i * self.vae_time_compression_ratio + pad_t,:] for i in range(N_feats)]
+                group_keyboard = torch.stack(group_keyboard, dim = 1) # B F RW C
+                group_keyboard = group_keyboard.reshape(shape=(group_keyboard.shape[0],group_keyboard.shape[1],-1))
             # apply cross attn
             mouse_q = self.mouse_attn_q(hidden_states)
             keyboard_kv = self.keyboard_attn_kv(group_keyboard)
@@ -403,36 +554,52 @@ class ActionModule(nn.Module):
 
             B, L, KHD = keyboard_kv.shape
             k, v = keyboard_kv.view(B, L, 2, self.heads_num, D).permute(2, 0, 1, 3, 4)
-        
-            # Compute cu_squlens and max_seqlen for flash attention
-            # qk norm
-            
-            q = self.key_attn_q_norm(q).to(v)
-            k = self.key_attn_k_norm(k).to(v)
-            S = th * tw
+
+            S = S_spatial if use_fused_ops else (th * tw)
+            use_dense_kbd = (
+                use_rope_keyboard
+                and use_action_attn
+                and B == 1
+                and ((not is_causal) or (kv_cache_keyboard is not None))
+            )
+            use_fused_kbd = (
+                use_dense_kbd and use_fused_ops
+                and isinstance(self.key_attn_q_norm, WanRMSNorm)
+                and isinstance(self.key_attn_k_norm, WanRMSNorm)
+                and q.dtype == k.dtype == v.dtype
+            )
+            if not use_fused_kbd:
+                q = self.key_attn_q_norm(q).to(v)
+                k = self.key_attn_k_norm(k).to(v)
             # position embed 
             if use_rope_keyboard: 
                 B, TS, H, D = q.shape
                 T_ = TS // S 
-                if (
-                    os.environ.get("FORGEWM_DMD_OPT_ACTION_ATTN", "0") == "1"
-                    and B == 1
-                    and ((not is_causal) or (kv_cache_keyboard is not None))
-                ):
+                if use_dense_kbd:
                     # Dense keyboard attention fast path: K/V are shared across all S spatial tokens.
                     # Apply RoPE in [1, T_, S, H, D] layout (no T_<->S transpose) and run attention
                     # with Q=[1, T_*S, H, D], K/V=[1, Lk, H, D] (no .repeat(S)/.expand(S)).
-                    cos_k = freqs_cis[0][start_frame:start_frame + T_].to(q.device)
-                    sin_k = freqs_cis[1][start_frame:start_frame + T_].to(q.device)
-                    q5 = q.view(1, T_, S, H, D).float()
-                    q_r, q_i = q5.reshape(1, T_, S, H, D // 2, 2).unbind(-1)
-                    q_rot = torch.stack((-q_i, q_r), dim=-1).flatten(4)
-                    q_dense = (q5 * cos_k.view(1, T_, 1, 1, D) + q_rot * sin_k.view(1, T_, 1, 1, D)).type_as(q).reshape(1, TS, H, D)
+                    if use_fused_kbd:
+                        cos_k = cos_gpu[start_frame:start_frame + T_]
+                        sin_k = sin_gpu[start_frame:start_frame + T_]
+                        q_dense = fused_action_norm_rope_1d(
+                            q.view(T_, S, H, D), cos_k, sin_k, self.key_attn_q_norm.eps, t_first=True
+                        ).reshape(1, TS, H, D)
+                        k_rot_out = fused_action_norm_rope_1d(
+                            k, cos_k, sin_k, self.key_attn_k_norm.eps, t_first=False
+                        )
+                    else:
+                        cos_k = freqs_cis[0][start_frame:start_frame + T_].to(q.device)
+                        sin_k = freqs_cis[1][start_frame:start_frame + T_].to(q.device)
+                        q5 = q.view(1, T_, S, H, D).float()
+                        q_r, q_i = q5.reshape(1, T_, S, H, D // 2, 2).unbind(-1)
+                        q_rot = torch.stack((-q_i, q_r), dim=-1).flatten(4)
+                        q_dense = (q5 * cos_k.view(1, T_, 1, 1, D) + q_rot * sin_k.view(1, T_, 1, 1, D)).type_as(q).reshape(1, TS, H, D)
 
-                    k_f = k.float()
-                    k_r, k_i = k_f.reshape(1, T_, H, D // 2, 2).unbind(-1)
-                    k_rot = torch.stack((-k_i, k_r), dim=-1).flatten(3)
-                    k_rot_out = (k_f * cos_k.view(1, T_, 1, D) + k_rot * sin_k.view(1, T_, 1, D)).type_as(k)
+                        k_f = k.float()
+                        k_r, k_i = k_f.reshape(1, T_, H, D // 2, 2).unbind(-1)
+                        k_rot = torch.stack((-k_i, k_r), dim=-1).flatten(3)
+                        k_rot_out = (k_f * cos_k.view(1, T_, 1, D) + k_rot * sin_k.view(1, T_, 1, D)).type_as(k)
 
                     det = torch.are_deterministic_algorithms_enabled()
                     if is_causal:

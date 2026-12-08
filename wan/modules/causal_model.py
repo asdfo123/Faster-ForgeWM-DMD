@@ -16,8 +16,14 @@ from diffusers.models.modeling_utils import ModelMixin
 import torch.nn as nn
 import torch
 import math
+import os
 import torch.distributed as dist
 from .action_module import ActionModule
+from .fused_ops_triton import (
+    fused_adaln_layernorm,
+    fused_gated_residual,
+    fused_qk_norm_rope_3d,
+)
 
 # wan 1.3B model has a weird channel / head configurations and require max-autotune to work with flexattention
 # see https://github.com/pytorch/pytorch/issues/133254
@@ -125,9 +131,8 @@ class CausalWanSelfAttention(nn.Module):
             v = self.v(x).view(b, s, n, d)
             return q, k, v
 
-        q, k, v = qkv_fn(x) # B, F, HW, C
-
         if kv_cache is None:
+            q, k, v = qkv_fn(x) # B, F, HW, C
             # ---- Teacher-Forcing-aware rope application ----
             # When teacher forcing is enabled in _forward_train, x is the
             # concatenation of (clean, noisy) along the sequence dim, so
@@ -205,12 +210,41 @@ class CausalWanSelfAttention(nn.Module):
             )[:, :, :-padded_length].transpose(2, 1)
         else:
             assert grid_sizes.ndim == 1
-            frame_seqlen = math.prod(grid_sizes[1:]).item()
-            current_start_frame = current_start // frame_seqlen
-            roped_query = causal_rope_apply(
-                q, grid_sizes, freqs, start_frame=current_start_frame).type_as(v)
-            roped_key = causal_rope_apply(
-                k, grid_sizes, freqs, start_frame=current_start_frame).type_as(v)
+            if (
+                os.environ.get("FORGEWM_DMD_OPT_FUSED_OPS", "0") == "1"
+                and self.qk_norm and x.is_cuda and freqs.is_cuda
+            ):
+                f_, h_, w_ = grid_sizes.tolist()
+                frame_seqlen = h_ * w_
+                current_start_frame = current_start // frame_seqlen
+                q_raw = self.q(x)
+                k_raw = self.k(x)
+                v = self.v(x).view(b, s, n, d)
+                if (
+                    s == f_ * frame_seqlen
+                    and q_raw.dtype == k_raw.dtype == self.norm_q.weight.dtype == self.norm_k.weight.dtype
+                ):
+                    roped_query, roped_key = fused_qk_norm_rope_3d(
+                        q_raw, k_raw,
+                        self.norm_q.weight, self.norm_k.weight,
+                        (f_, h_, w_), freqs, self.norm_q.eps, n, d,
+                        start_frame=current_start_frame,
+                    )
+                else:
+                    q = self.norm_q(q_raw).view(b, s, n, d)
+                    k = self.norm_k(k_raw).view(b, s, n, d)
+                    roped_query = causal_rope_apply(
+                        q, grid_sizes, freqs, start_frame=current_start_frame).type_as(v)
+                    roped_key = causal_rope_apply(
+                        k, grid_sizes, freqs, start_frame=current_start_frame).type_as(v)
+            else:
+                q, k, v = qkv_fn(x) # B, F, HW, C
+                frame_seqlen = math.prod(grid_sizes[1:]).item()
+                current_start_frame = current_start // frame_seqlen
+                roped_query = causal_rope_apply(
+                    q, grid_sizes, freqs, start_frame=current_start_frame).type_as(v)
+                roped_key = causal_rope_apply(
+                    k, grid_sizes, freqs, start_frame=current_start_frame).type_as(v)
                 
             current_end = current_start + roped_query.shape[1]
             sink_tokens = self.sink_size * frame_seqlen
@@ -368,16 +402,23 @@ class CausalWanAttentionBlock(nn.Module):
         """
         assert e.ndim == 4
         num_frames, frame_seqlen = e.shape[1], x.shape[1] // e.shape[1]
-        
+        use_fused = os.environ.get("FORGEWM_DMD_OPT_FUSED_OPS", "0") == "1" and x.is_cuda
+
         e = (self.modulation.unsqueeze(1) + e).chunk(6, dim=2)
-        
-        y = self.self_attn(
-            (self.norm1(x).unflatten(dim=1, sizes=(num_frames, frame_seqlen)) * (1 + e[1]) + e[0]).flatten(1, 2),
-            seq_lens, grid_sizes,
-            freqs, block_mask, kv_cache, current_start, cache_start)
 
+        if use_fused:
+            y = self.self_attn(
+                fused_adaln_layernorm(x, e[1], e[0], self.norm1.eps, num_frames=num_frames),
+                seq_lens, grid_sizes,
+                freqs, block_mask, kv_cache, current_start, cache_start)
+            x = fused_gated_residual(x, y, e[2], num_frames=num_frames)
+        else:
+            y = self.self_attn(
+                (self.norm1(x).unflatten(dim=1, sizes=(num_frames, frame_seqlen)) * (1 + e[1]) + e[0]).flatten(1, 2),
+                seq_lens, grid_sizes,
+                freqs, block_mask, kv_cache, current_start, cache_start)
 
-        x = x + (y.unflatten(dim=1, sizes=(num_frames, frame_seqlen)) * e[2]).flatten(1, 2)
+            x = x + (y.unflatten(dim=1, sizes=(num_frames, frame_seqlen)) * e[2]).flatten(1, 2)
 
         # cross-attention & ffn function
         def cross_attn_ffn(x, context, e, mouse_cond, keyboard_cond, block_mask_mouse, block_mask_keyboard, kv_cache_mouse=None, kv_cache_keyboard=None, crossattn_cache=None, start_frame=0, use_rope_keyboard=False, num_frame_per_block=3, has_clean_x=False):
@@ -437,13 +478,19 @@ class CausalWanAttentionBlock(nn.Module):
                         num_frame_per_block=num_frame_per_block,
                     )
 
-            y = self.ffn(
-                (self.norm2(x).unflatten(dim=1, sizes=(num_frames,
-                 frame_seqlen)) * (1 + e[4]) + e[3]).flatten(1, 2)
-            )
+            if use_fused:
+                y = self.ffn(
+                    fused_adaln_layernorm(x, e[4], e[3], self.norm2.eps, num_frames=num_frames)
+                )
+                x = fused_gated_residual(x, y, e[5], num_frames=num_frames)
+            else:
+                y = self.ffn(
+                    (self.norm2(x).unflatten(dim=1, sizes=(num_frames,
+                     frame_seqlen)) * (1 + e[4]) + e[3]).flatten(1, 2)
+                )
 
-            x = x + (y.unflatten(dim=1, sizes=(num_frames,
-                     frame_seqlen)) * e[5]).flatten(1, 2)
+                x = x + (y.unflatten(dim=1, sizes=(num_frames,
+                         frame_seqlen)) * e[5]).flatten(1, 2)
             return x
         assert grid_sizes.ndim == 1
         x = cross_attn_ffn(
@@ -491,7 +538,13 @@ class CausalHead(nn.Module):
         
         num_frames, frame_seqlen = e.shape[1], x.shape[1] // e.shape[1]
         e = (self.modulation.unsqueeze(1) + e).chunk(2, dim=2)
-        x = (self.head(self.norm(x).unflatten(dim=1, sizes=(num_frames, frame_seqlen)) * (1 + e[1]) + e[0]))
+        if os.environ.get("FORGEWM_DMD_OPT_FUSED_OPS", "0") == "1" and x.is_cuda:
+            x = self.head(
+                fused_adaln_layernorm(x, e[1], e[0], self.norm.eps, num_frames=num_frames)
+                .unflatten(dim=1, sizes=(num_frames, frame_seqlen))
+            )
+        else:
+            x = (self.head(self.norm(x).unflatten(dim=1, sizes=(num_frames, frame_seqlen)) * (1 + e[1]) + e[0]))
         return x
 
 

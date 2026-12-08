@@ -11,6 +11,12 @@ from diffusers.models.modeling_utils import ModelMixin
 from einops import repeat, rearrange
 from .action_module import ActionModule
 from .attention import flash_attention
+from .fused_ops_triton import (
+    fused_adaln_layernorm,
+    fused_gated_residual,
+    fused_qk_norm_rope_3d,
+    fused_wan_rms_norm,
+)
 DISABLE_COMPILE = False  # get os env
 __all__ = ['WanModel']
 
@@ -139,6 +145,28 @@ class WanSelfAttention(nn.Module):
         """
         b, s, n, d = *x.shape[:2], self.num_heads, self.head_dim
 
+        if (
+            os.environ.get("FORGEWM_DMD_OPT_FUSED_OPS", "0") == "1"
+            and self.qk_norm and x.is_cuda and freqs.is_cuda
+        ):
+            f_, h_, w_ = grid_sizes.tolist()
+            if s == f_ * h_ * w_:
+                q_raw = self.q(x)
+                k_raw = self.k(x)
+                v = self.v(x).view(b, s, n, d)
+                if q_raw.dtype == k_raw.dtype == self.norm_q.weight.dtype == self.norm_k.weight.dtype:
+                    q, k = fused_qk_norm_rope_3d(
+                        q_raw, k_raw,
+                        self.norm_q.weight, self.norm_k.weight,
+                        (f_, h_, w_), freqs, self.norm_q.eps, n, d, start_frame=0,
+                    )
+                    x = flash_attention(
+                        q=q, k=k, v=v, k_lens=seq_lens, window_size=self.window_size
+                    )
+                    x = x.flatten(2)
+                    x = self.o(x)
+                    return x
+
         # query, key, value function
         def qkv_fn(x):
             q = self.norm_q(self.q(x)).view(b, s, n, d)
@@ -236,15 +264,25 @@ class WanI2VCrossAttention(WanSelfAttention):
             context_lens(Tensor): Shape [B]
         """
         b, n, d = x.size(0), self.num_heads, self.head_dim
+        use_fused = (
+            os.environ.get("FORGEWM_DMD_OPT_FUSED_OPS", "0") == "1"
+            and self.qk_norm and x.is_cuda
+        )
 
         # compute query, key, value
-        q = self.norm_q(self.q(x)).view(b, -1, n, d)
+        if use_fused:
+            q = fused_wan_rms_norm(self.q(x), self.norm_q.weight, self.norm_q.eps).view(b, -1, n, d)
+        else:
+            q = self.norm_q(self.q(x)).view(b, -1, n, d)
         if crossattn_cache is not None:
             ca_state = crossattn_cache.get("state", None)
             if ca_state is not None:
                 if not ca_state.is_init:
                     ca_state.is_init = True
-                    k = self.norm_k(self.k(context)).view(b, -1, n, d)
+                    if use_fused:
+                        k = fused_wan_rms_norm(self.k(context), self.norm_k.weight, self.norm_k.eps).view(b, -1, n, d)
+                    else:
+                        k = self.norm_k(self.k(context)).view(b, -1, n, d)
                     v = self.v(context).view(b, -1, n, d)
                     ca_state.k = k
                     ca_state.v = v
@@ -253,7 +291,10 @@ class WanI2VCrossAttention(WanSelfAttention):
                     v = ca_state.v
             elif not crossattn_cache["is_init"]:
                 crossattn_cache["is_init"] = True
-                k = self.norm_k(self.k(context)).view(b, -1, n, d)
+                if use_fused:
+                    k = fused_wan_rms_norm(self.k(context), self.norm_k.weight, self.norm_k.eps).view(b, -1, n, d)
+                else:
+                    k = self.norm_k(self.k(context)).view(b, -1, n, d)
                 v = self.v(context).view(b, -1, n, d)
                 crossattn_cache["k"] = k
                 crossattn_cache["v"] = v
@@ -261,7 +302,10 @@ class WanI2VCrossAttention(WanSelfAttention):
                 k = crossattn_cache["k"]
                 v = crossattn_cache["v"]
         else:
-            k = self.norm_k(self.k(context)).view(b, -1, n, d)
+            if use_fused:
+                k = fused_wan_rms_norm(self.k(context), self.norm_k.weight, self.norm_k.eps).view(b, -1, n, d)
+            else:
+                k = self.norm_k(self.k(context)).view(b, -1, n, d)
             v = self.v(context).view(b, -1, n, d)
         # compute attention
         x = flash_attention(q, k, v, k_lens=None)
@@ -359,12 +403,23 @@ class WanAttentionBlock(nn.Module):
             e = [ei.squeeze(1) for ei in e]
         # assert e[0].dtype == torch.float32
 
+        use_fused = (
+            os.environ.get("FORGEWM_DMD_OPT_FUSED_OPS", "0") == "1"
+            and x.is_cuda and e[0].ndim == 3 and e[0].shape[1] == 1
+        )
+
         # self-attention
-        y = self.self_attn(
-            self.norm1(x) * (1 + e[1]) + e[0], seq_lens, grid_sizes,
-            freqs)
-        # with amp.autocast(dtype=torch.float32):
-        x = x + y * e[2]
+        if use_fused:
+            y = self.self_attn(
+                fused_adaln_layernorm(x, e[1], e[0], self.norm1.eps, num_frames=1),
+                seq_lens, grid_sizes, freqs)
+            x = fused_gated_residual(x, y, e[2], num_frames=1)
+        else:
+            y = self.self_attn(
+                self.norm1(x) * (1 + e[1]) + e[0], seq_lens, grid_sizes,
+                freqs)
+            # with amp.autocast(dtype=torch.float32):
+            x = x + y * e[2]
 
         # cross-attention & ffn function
         def cross_attn_ffn(x, context, e, mouse_cond, keyboard_cond):
@@ -373,9 +428,13 @@ class WanAttentionBlock(nn.Module):
             if self.action_model is not None:
                 assert mouse_cond is not None or keyboard_cond is not None
                 x = self.action_model(x.to(dtype), grid_sizes[0], grid_sizes[1], grid_sizes[2], mouse_cond, keyboard_cond)
-            y = self.ffn(self.norm2(x) * (1 + e[4]) + e[3])
-            # with amp.autocast(dtype=torch.float32):
-            x = x + y * e[5]
+            if use_fused:
+                y = self.ffn(fused_adaln_layernorm(x, e[4], e[3], self.norm2.eps, num_frames=1))
+                x = fused_gated_residual(x, y, e[5], num_frames=1)
+            else:
+                y = self.ffn(self.norm2(x) * (1 + e[4]) + e[3])
+                # with amp.autocast(dtype=torch.float32):
+                x = x + y * e[5]
             return x
 
         if ckpt_cross_attn_ffn and torch.is_grad_enabled():
@@ -385,8 +444,12 @@ class WanAttentionBlock(nn.Module):
                 if self.action_model is not None:
                     assert mouse_cond_ is not None or keyboard_cond_ is not None
                     x_ = self.action_model(x_.to(dtype), grid_sizes[0], grid_sizes[1], grid_sizes[2], mouse_cond_, keyboard_cond_)
-                y_ = self.ffn(self.norm2(x_) * (1 + e4_) + e3_)
-                x_ = x_ + y_ * e5_
+                if use_fused:
+                    y_ = self.ffn(fused_adaln_layernorm(x_, e4_, e3_, self.norm2.eps, num_frames=1))
+                    x_ = fused_gated_residual(x_, y_, e5_, num_frames=1)
+                else:
+                    y_ = self.ffn(self.norm2(x_) * (1 + e4_) + e3_)
+                    x_ = x_ + y_ * e5_
                 return x_
             x = torch.utils.checkpoint.checkpoint(
                 _cross_attn_ffn_ckpt,
@@ -431,7 +494,13 @@ class Head(nn.Module):
             modulation = self.modulation.unsqueeze(2)  # 1, 2, seq, dim
             e = (modulation + e.unsqueeze(1)).chunk(2, dim=1)
             e = [ei.squeeze(1) for ei in e]
-        x = (self.head(self.norm(x) * (1 + e[1]) + e[0]))
+        if (
+            os.environ.get("FORGEWM_DMD_OPT_FUSED_OPS", "0") == "1"
+            and x.is_cuda and e[0].ndim == 3 and e[0].shape[1] == 1
+        ):
+            x = self.head(fused_adaln_layernorm(x, e[1], e[0], self.norm.eps, num_frames=1))
+        else:
+            x = (self.head(self.norm(x) * (1 + e[1]) + e[0]))
         return x
 
 

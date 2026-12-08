@@ -1,8 +1,10 @@
 # Copyright 2024-2025 The Alibaba Wan Team Authors. All rights reserved.
+import os
 import torch
 
 try:
     import flash_attn_interface
+    _HAS_FA3_MODULE = True
 
     def is_hopper_gpu():
         if not torch.cuda.is_available():
@@ -11,7 +13,20 @@ try:
         return "h100" in device_name or "hopper" in device_name
     FLASH_ATTN_3_AVAILABLE = is_hopper_gpu()
 except ModuleNotFoundError:
+    _HAS_FA3_MODULE = False
     FLASH_ATTN_3_AVAILABLE = False
+
+_SM90_FA3_CACHE = None
+_FA3_H20_STATS = {"direct_hits": 0, "varlen_hits": 0}
+
+
+def _use_sm90_fa3():
+    global _SM90_FA3_CACHE
+    if not _HAS_FA3_MODULE or os.environ.get("FORGEWM_DMD_OPT_FA3_H20", "0") != "1":
+        return False
+    if _SM90_FA3_CACHE is None:
+        _SM90_FA3_CACHE = torch.cuda.is_available() and (torch.cuda.get_device_capability(0)[0] == 9)
+    return _SM90_FA3_CACHE
 
 try:
     import flash_attn
@@ -67,6 +82,35 @@ def flash_attention(
     def half(x):
         return x if x.dtype in half_dtypes else x.to(dtype)
 
+    use_fa3 = (version is None or version == 3) and (FLASH_ATTN_3_AVAILABLE or _use_sm90_fa3())
+
+    # Fast path: direct FA3 flash_attn_func without cu_seqlens allocation/cumsum when
+    # sequences are uniform length (the common case for WanSelfAttention, WanI2VCrossAttention,
+    # and CausalWanSelfAttention).
+    if use_fa3 and _use_sm90_fa3() and dropout_p == 0.0 and window_size == (-1, -1):
+        uniform_q = (q_lens is None)
+        uniform_k = (k_lens is None) or (b == 1 and (not k_lens.is_cuda) and int(k_lens[0]) == lk)
+        if uniform_q and uniform_k:
+            v_h = half(v)
+            q_h = half(q)
+            k_h = half(k)
+            if q_h.dtype != v_h.dtype:
+                q_h = q_h.to(v_h.dtype)
+            if k_h.dtype != v_h.dtype:
+                k_h = k_h.to(v_h.dtype)
+            if q_scale is not None:
+                q_h = q_h * q_scale
+            det = deterministic or torch.are_deterministic_algorithms_enabled()
+            res = flash_attn_interface.flash_attn_func(
+                q_h, k_h, v_h,
+                softmax_scale=softmax_scale,
+                causal=causal,
+                deterministic=det,
+            )
+            _FA3_H20_STATS["direct_hits"] += 1
+            x = res[0] if isinstance(res, tuple) else res
+            return x if x.dtype == out_dtype else x.type(out_dtype)
+
     # preprocess query
     if q_lens is None:
         q = half(q.flatten(0, 1))
@@ -93,15 +137,16 @@ def flash_attention(
     if q_scale is not None:
         q = q * q_scale
 
-    if version is not None and version == 3 and not FLASH_ATTN_3_AVAILABLE:
+    if version is not None and version == 3 and not use_fa3:
         warnings.warn(
             'Flash attention 3 is not available, use flash attention 2 instead.'
         )
 
     # apply attention
-    if (version is None or version == 3) and FLASH_ATTN_3_AVAILABLE:
+    if use_fa3:
         # Note: dropout_p, window_size are not supported in FA3 now.
-        x = flash_attn_interface.flash_attn_varlen_func(
+        det = deterministic or torch.are_deterministic_algorithms_enabled()
+        res = flash_attn_interface.flash_attn_varlen_func(
             q=q,
             k=k,
             v=v,
@@ -113,7 +158,9 @@ def flash_attention(
             max_seqlen_k=lk,
             softmax_scale=softmax_scale,
             causal=causal,
-            deterministic=deterministic)[0].unflatten(0, (b, lq))
+            deterministic=det)
+        _FA3_H20_STATS["varlen_hits"] += 1
+        x = (res[0] if isinstance(res, tuple) else res).unflatten(0, (b, lq))
     else:
         assert FLASH_ATTN_2_AVAILABLE
         x = flash_attn.flash_attn_varlen_func(

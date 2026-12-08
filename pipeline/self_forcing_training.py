@@ -1,8 +1,31 @@
+from contextlib import nullcontext
+import os
+from utils.distributed import fsdp_hold_unsharded
 from utils.wan_wrapper import WanDiffusionWrapper
 from utils.scheduler import SchedulerInterface
 from typing import List, Optional
 import torch
 import torch.distributed as dist
+
+
+class _HostCacheIdx:
+    """Plain Python object (not dict/list/tuple/dataclass) so FSDP _apply_to_tensors
+    preserves object identity and in-place mutations survive across FSDP forwards."""
+    __slots__ = ("global_end", "local_end")
+
+    def __init__(self, global_end: int = 0, local_end: int = 0):
+        self.global_end = global_end
+        self.local_end = local_end
+
+
+class _CrossAttnCacheState:
+    """Plain Python state holder for cross-attention K/V cache across FSDP forwards."""
+    __slots__ = ("is_init", "k", "v")
+
+    def __init__(self):
+        self.is_init = False
+        self.k = None
+        self.v = None
 
 
 def _slice_cond_for_block(conditional_dict: dict, current_start_frame: int,
@@ -132,6 +155,23 @@ class SelfForcingTrainingPipeline:
         self.num_max_frames = num_max_frames
         self.kv_cache_size = num_max_frames * self.frame_seq_length
 
+        # Precompute exit_flag -> (denoised_timestep_from, denoised_timestep_to) on host
+        # so inference_with_trajectory avoids per-rollout GPU argmin().item() syncs.
+        self._exit_ts_table = None
+        if os.environ.get("FORGEWM_DMD_OPT_NO_SYNC", "0") == "1" and len(self.denoising_step_list) > 0:
+            ts_sched = self.scheduler.timesteps.detach().cpu()
+            ds_list = self.denoising_step_list.detach().cpu() if isinstance(self.denoising_step_list, torch.Tensor) else torch.tensor(self.denoising_step_list)
+            tbl = []
+            n_ds = len(ds_list)
+            for ef in range(n_ds):
+                ts_from = 1000 - int(torch.argmin((ts_sched - ds_list[ef]).abs(), dim=0).item())
+                if ef == n_ds - 1:
+                    ts_to = 0
+                else:
+                    ts_to = 1000 - int(torch.argmin((ts_sched - ds_list[ef + 1]).abs(), dim=0).item())
+                tbl.append((ts_from, ts_to))
+            self._exit_ts_table = tbl
+
     def generate_and_sync_list(self, num_blocks, num_denoising_steps, device):
         rank = dist.get_rank() if dist.is_initialized() else 0
 
@@ -191,128 +231,88 @@ class SelfForcingTrainingPipeline:
             )
 
 
-        # Step 2: Cache context feature
-        current_start_frame = 0
-        if initial_latent is not None: # Never met
-            timestep = torch.ones([batch_size, 1], device=noise.device, dtype=torch.int64) * 0
-            # Cast initial_latent to the same dtype as noise so the ref-frame
-            # DiT forward doesn't hit a float/bfloat16 mismatch in
-            # patch_embedding (FSDP keeps model params bf16 under
-            # mixed_precision).
-            initial_latent = initial_latent.to(dtype=noise.dtype)
-            # Assume num_input_frames is 1 + self.num_frame_per_block * num_input_blocks
-            output[:, :1] = initial_latent
-            # The ref-frame init is a 1-frame forward.  If the model's
-            # num_frame_per_block > 1, temporarily flip it to 1 so that the
-            # ActionModule's internal assertions (which assume one forward
-            # call processes exactly num_frame_per_block latent frames) hold.
-            # NOTE: the generator is FSDP-wrapped, so writing to
-            # `self.generator.model.num_frame_per_block` actually mutates
-            # the outer FSDP shell.  To reach the inner CausalWanModel
-            # (which `kwargs["num_frame_per_block"] = self.num_frame_per_block`
-            # reads at forward time), we walk through `_fsdp_wrapped_module`
-            # if present.
-            def _inner_model(m):
-                # Unwrap FSDP / checkpoint wrappers to get the real CausalWanModel
-                while hasattr(m, "_fsdp_wrapped_module"):
-                    m = m._fsdp_wrapped_module
-                if hasattr(m, "_checkpoint_wrapped_module"):
-                    m = m._checkpoint_wrapped_module
-                return m
-            _inner = _inner_model(self.generator.model)
-            _orig_nfpb = getattr(_inner, "num_frame_per_block", 1)
-            if _orig_nfpb != 1:
-                _inner.num_frame_per_block = 1
-            try:
-                with torch.no_grad():
-                    self.generator(
-                        noisy_image_or_video=initial_latent,
-                        conditional_dict=_slice_cond_for_block(
-                            conditional_dict, current_start_frame, 1,
-                            self.vae_time_compression_ratio),
-                        timestep=timestep * 0,
-                        kv_cache=self.kv_cache1,
-                        crossattn_cache=self.crossattn_cache,
-                        kv_cache_mouse=self.kv_cache_mouse,
-                        kv_cache_keyboard=self.kv_cache_keyboard,
-                        current_start=current_start_frame * self.frame_seq_length
-                    )
-            finally:
+        # Step 2 & 3: Cache context feature + Temporal denoising loop
+        _hold_ctx = (
+            fsdp_hold_unsharded(self.generator, reshard_on_exit=True)
+            if os.environ.get("FORGEWM_DMD_OPT_FSDP_HOLD", "0") == "1"
+            else nullcontext()
+        )
+        with _hold_ctx:
+            current_start_frame = 0
+            if initial_latent is not None: # Never met
+                timestep = torch.ones([batch_size, 1], device=noise.device, dtype=torch.int64) * 0
+                initial_latent = initial_latent.to(dtype=noise.dtype)
+                output[:, :1] = initial_latent
+                def _inner_model(m):
+                    while hasattr(m, "_fsdp_wrapped_module"):
+                        m = m._fsdp_wrapped_module
+                    if hasattr(m, "_checkpoint_wrapped_module"):
+                        m = m._checkpoint_wrapped_module
+                    return m
+                _inner = _inner_model(self.generator.model)
+                _orig_nfpb = getattr(_inner, "num_frame_per_block", 1)
                 if _orig_nfpb != 1:
-                    _inner.num_frame_per_block = _orig_nfpb
-            current_start_frame += 1
+                    _inner.num_frame_per_block = 1
+                try:
+                    with torch.no_grad():
+                        self.generator(
+                            noisy_image_or_video=initial_latent,
+                            conditional_dict=_slice_cond_for_block(
+                                conditional_dict, current_start_frame, 1,
+                                self.vae_time_compression_ratio),
+                            timestep=timestep * 0,
+                            kv_cache=self.kv_cache1,
+                            crossattn_cache=self.crossattn_cache,
+                            kv_cache_mouse=self.kv_cache_mouse,
+                            kv_cache_keyboard=self.kv_cache_keyboard,
+                            current_start=current_start_frame * self.frame_seq_length
+                        )
+                finally:
+                    if _orig_nfpb != 1:
+                        _inner.num_frame_per_block = _orig_nfpb
+                current_start_frame += 1
 
-        # Step 3: Temporal denoising loop
-        all_num_frames = [self.num_frame_per_block] * num_blocks
-        # In out training, self.independent_first_frame is False
-        if self.independent_first_frame and initial_latent is None:
-            all_num_frames = [1] + all_num_frames
-        num_denoising_steps = len(self.denoising_step_list)
-        has_first = self.denoising_step_list_first_chunk is not None
-        # FFE gives chunk 0 a schedule of a different length, so its exit
-        # flag has to be drawn from its own range.  Every other chunk shares
-        # the interior range as before.
-        exit_flags = self.generate_and_sync_list(len(all_num_frames), num_denoising_steps, device=noise.device)
-        if has_first:
-            exit_flag_first = self.generate_and_sync_list(
-                1, len(self.denoising_step_list_first_chunk), device=noise.device)[0]
-        else:
-            exit_flag_first = None
-        start_gradient_frame_index = num_output_frames - 21
+            # Step 3: Temporal denoising loop
+            all_num_frames = [self.num_frame_per_block] * num_blocks
+            if self.independent_first_frame and initial_latent is None:
+                all_num_frames = [1] + all_num_frames
+            num_denoising_steps = len(self.denoising_step_list)
+            has_first = self.denoising_step_list_first_chunk is not None
+            exit_flags = self.generate_and_sync_list(len(all_num_frames), num_denoising_steps, device=noise.device)
+            if has_first:
+                exit_flag_first = self.generate_and_sync_list(
+                    1, len(self.denoising_step_list_first_chunk), device=noise.device)[0]
+            else:
+                exit_flag_first = None
+            start_gradient_frame_index = num_output_frames - 21
 
-        # for block_index in range(num_blocks):
-        for block_index, current_num_frames in enumerate(all_num_frames):
-            # Slice the per-frame conditioning (cond_concat / mouse / kbd)
-            # to cover only the current block's latent frames.  visual_context
-            # is first-frame CLIP, stays as-is.
-            block_cond = _slice_cond_for_block(
-                conditional_dict, current_start_frame, current_num_frames,
-                self.vae_time_compression_ratio,
-            )
+            for block_index, current_num_frames in enumerate(all_num_frames):
+                block_cond = _slice_cond_for_block(
+                    conditional_dict, current_start_frame, current_num_frames,
+                    self.vae_time_compression_ratio,
+                )
 
-            if True:
-                noisy_input = noise[
-                    :, current_start_frame - num_input_frames:current_start_frame + current_num_frames - num_input_frames]
+                if True:
+                    noisy_input = noise[
+                        :, current_start_frame - num_input_frames:current_start_frame + current_num_frames - num_input_frames]
 
-                # FFE: chunk 0 runs the (longer) first-chunk schedule; all
-                # later chunks run the main schedule.
-                if has_first and block_index == 0:
-                    current_denoising_list = self.denoising_step_list_first_chunk
-                    current_exit_flag_index = exit_flag_first
-                else:
-                    current_denoising_list = self.denoising_step_list
-                    current_exit_flag_index = (
-                        exit_flags[0] if self.same_step_across_blocks else exit_flags[block_index])
-
-                # Step 3.1: Spatial denoising loop
-                for index, current_timestep in enumerate(current_denoising_list):
-                    exit_flag = (index == current_exit_flag_index)
-                    timestep = torch.ones(
-                        [batch_size, current_num_frames],
-                        device=noise.device,
-                        dtype=torch.int64) * current_timestep
-
-                    if not exit_flag:
-                        with torch.no_grad():
-                            _, denoised_pred = self.generator(
-                                noisy_image_or_video=noisy_input,
-                                conditional_dict=block_cond,
-                                timestep=timestep,
-                                kv_cache=self.kv_cache1,
-                                crossattn_cache=self.crossattn_cache,
-                                kv_cache_mouse=self.kv_cache_mouse,
-                                kv_cache_keyboard=self.kv_cache_keyboard,
-                                current_start=current_start_frame * self.frame_seq_length
-                            )
-                            next_timestep = current_denoising_list[index + 1]
-                            noisy_input = self.scheduler.add_noise(
-                                denoised_pred.flatten(0, 1),
-                                torch.randn_like(denoised_pred.flatten(0, 1)),
-                                next_timestep * torch.ones(
-                                    [batch_size * current_num_frames], device=noise.device, dtype=torch.long)
-                            ).unflatten(0, denoised_pred.shape[:2])
+                    if has_first and block_index == 0:
+                        current_denoising_list = self.denoising_step_list_first_chunk
+                        current_exit_flag_index = exit_flag_first
                     else:
-                        if current_start_frame < start_gradient_frame_index:
+                        current_denoising_list = self.denoising_step_list
+                        current_exit_flag_index = (
+                            exit_flags[0] if self.same_step_across_blocks else exit_flags[block_index])
+
+                    # Step 3.1: Spatial denoising loop
+                    for index, current_timestep in enumerate(current_denoising_list):
+                        exit_flag = (index == current_exit_flag_index)
+                        timestep = torch.ones(
+                            [batch_size, current_num_frames],
+                            device=noise.device,
+                            dtype=torch.int64) * current_timestep
+
+                        if not exit_flag:
                             with torch.no_grad():
                                 _, denoised_pred = self.generator(
                                     noisy_image_or_video=noisy_input,
@@ -324,82 +324,70 @@ class SelfForcingTrainingPipeline:
                                     kv_cache_keyboard=self.kv_cache_keyboard,
                                     current_start=current_start_frame * self.frame_seq_length
                                 )
-                        else: # enable grad
-                            _, denoised_pred = self.generator(
-                                noisy_image_or_video=noisy_input,
-                                conditional_dict=block_cond,
-                                timestep=timestep,
-                                kv_cache=self.kv_cache1,
-                                crossattn_cache=self.crossattn_cache,
-                                kv_cache_mouse=self.kv_cache_mouse,
-                                kv_cache_keyboard=self.kv_cache_keyboard,
-                                current_start=current_start_frame * self.frame_seq_length
-                            )
-                        break
+                                next_timestep = current_denoising_list[index + 1]
+                                noisy_input = self.scheduler.add_noise(
+                                    denoised_pred.flatten(0, 1),
+                                    torch.randn_like(denoised_pred.flatten(0, 1)),
+                                    next_timestep * torch.ones(
+                                        [batch_size * current_num_frames], device=noise.device, dtype=torch.long)
+                                ).unflatten(0, denoised_pred.shape[:2])
+                        else:
+                            if current_start_frame < start_gradient_frame_index:
+                                with torch.no_grad():
+                                    _, denoised_pred = self.generator(
+                                        noisy_image_or_video=noisy_input,
+                                        conditional_dict=block_cond,
+                                        timestep=timestep,
+                                        kv_cache=self.kv_cache1,
+                                        crossattn_cache=self.crossattn_cache,
+                                        kv_cache_mouse=self.kv_cache_mouse,
+                                        kv_cache_keyboard=self.kv_cache_keyboard,
+                                        current_start=current_start_frame * self.frame_seq_length
+                                    )
+                            else: # enable grad
+                                _, denoised_pred = self.generator(
+                                    noisy_image_or_video=noisy_input,
+                                    conditional_dict=block_cond,
+                                    timestep=timestep,
+                                    kv_cache=self.kv_cache1,
+                                    crossattn_cache=self.crossattn_cache,
+                                    kv_cache_mouse=self.kv_cache_mouse,
+                                    kv_cache_keyboard=self.kv_cache_keyboard,
+                                    current_start=current_start_frame * self.frame_seq_length
+                                )
+                            break
 
-            # Step 3.2: record the model's output
-            output[:, current_start_frame:current_start_frame + current_num_frames] = denoised_pred
+                # Step 3.2: record the model's output
+                output[:, current_start_frame:current_start_frame + current_num_frames] = denoised_pred
 
-            # Step 3.3: rerun with timestep zero to update the cache
-            #
-            # ─── Cache-refresh fix ───────────────────────────────────────────
-            # Previously we skipped this rerun for grad-enabled blocks (i.e.
-            # all chunks 1..6 when num_training_frames=22 since
-            # start_gradient_frame_index = num_output_frames - 21 = 1).
-            # That created a train/inference distribution shift on the KV
-            # cache: at inference each chunk goes through the full 4-step
-            # denoising chain so its cache is near-clean (≈ t=0); at training
-            # we used to leave cache at the exit_flags step (often noisy).
-            #
-            # CF orig / minWM / SF orig all run this refresh unconditionally.
-            # Restoring the original behavior closes the gap and empirically
-            # fixes HUD shrinkage / OOD drift on long-video rollouts.
-            #
-            # The previous "skip" branch is kept commented below for
-            # reference; do not re-enable without re-analyzing.
-            #
-            # was_grad_block = (current_start_frame >= start_gradient_frame_index)
-            # if was_grad_block:
-            #     current_start_frame += current_num_frames
-            #     continue
-            # ─────────────────────────────────────────────────────────────────
+                # Step 3.3: rerun with timestep zero to update the cache
+                context_timestep = torch.ones_like(timestep) * self.context_noise
+                denoised_pred = self.scheduler.add_noise(
+                    denoised_pred.flatten(0, 1),
+                    torch.randn_like(denoised_pred.flatten(0, 1)),
+                    context_timestep * torch.ones(
+                        [batch_size * current_num_frames], device=noise.device, dtype=torch.long)
+                ).unflatten(0, denoised_pred.shape[:2])
+                with torch.no_grad():
+                    self.generator(
+                        noisy_image_or_video=denoised_pred,
+                        conditional_dict=block_cond,
+                        timestep=context_timestep,
+                        kv_cache=self.kv_cache1,
+                        crossattn_cache=self.crossattn_cache,
+                        kv_cache_mouse=self.kv_cache_mouse,
+                        kv_cache_keyboard=self.kv_cache_keyboard,
+                        current_start=current_start_frame * self.frame_seq_length
+                    )
 
-
-            context_timestep = torch.ones_like(timestep) * self.context_noise
-            # add context noise
-            denoised_pred = self.scheduler.add_noise(
-                denoised_pred.flatten(0, 1),
-                torch.randn_like(denoised_pred.flatten(0, 1)),
-                context_timestep * torch.ones(
-                    [batch_size * current_num_frames], device=noise.device, dtype=torch.long)
-            ).unflatten(0, denoised_pred.shape[:2])
-            with torch.no_grad():
-                self.generator(
-                    noisy_image_or_video=denoised_pred,
-                    conditional_dict=block_cond,
-                    timestep=context_timestep,
-                    kv_cache=self.kv_cache1,
-                    crossattn_cache=self.crossattn_cache,
-                    kv_cache_mouse=self.kv_cache_mouse,
-                    kv_cache_keyboard=self.kv_cache_keyboard,
-                    current_start=current_start_frame * self.frame_seq_length
-                )
-
-            # Step 3.4: update the start and end frame indices
-            current_start_frame += current_num_frames
+                # Step 3.4: update the start and end frame indices
+                current_start_frame += current_num_frames
 
         # Step 3.5: Return the denoised timestep
         if not self.same_step_across_blocks: # Useless, never met
             denoised_timestep_from, denoised_timestep_to = None, None
-        # T -> \tau_1 -> \tau_2 ->...-> \tau —— enable grad ——> 0
-        # denoised_timestep_from = \tau
-        # denoised_timestep_to = next timestep smaller than \tau
-        # These are just engineering tricks
-        # to align DMD timestep sampling with the actual denoising range used by the generator
-        # Under FFE this window is deliberately derived from the INTERIOR
-        # schedule (`exit_flags[0]`), never from the first-chunk one: chunk 0
-        # is excluded from the DMD gradient, so the loss should be aligned
-        # with the schedule the supervised blocks actually ran.
+        elif self._exit_ts_table is not None:
+            denoised_timestep_from, denoised_timestep_to = self._exit_ts_table[exit_flags[0]]
         elif exit_flags[0] == len(self.denoising_step_list) - 1:
             # corner case when \tau is the smallest non-zero timestep
             denoised_timestep_to = 0
@@ -421,75 +409,61 @@ class SelfForcingTrainingPipeline:
         Initialize a Per-GPU KV cache for the Wan model.
         MG2 base: num_heads=12, head_dim=128.
         """
+        no_sync = os.environ.get("FORGEWM_DMD_OPT_NO_SYNC", "0") == "1"
         kv_cache1 = []
 
         for _ in range(self.num_transformer_blocks):
-            kv_cache1.append({
+            entry = {
                 "k": torch.zeros([batch_size, self.kv_cache_size, 12, 128], dtype=dtype, device=device),
                 "v": torch.zeros([batch_size, self.kv_cache_size, 12, 128], dtype=dtype, device=device),
-                "global_end_index": torch.tensor([0], dtype=torch.long, device=device),
-                "local_end_index": torch.tensor([0], dtype=torch.long, device=device)
-            })
+            }
+            if no_sync:
+                entry["idx_state"] = _HostCacheIdx(0, 0)
+            else:
+                entry["global_end_index"] = torch.tensor([0], dtype=torch.long, device=device)
+                entry["local_end_index"] = torch.tensor([0], dtype=torch.long, device=device)
+            kv_cache1.append(entry)
 
         self.kv_cache1 = kv_cache1  # always store the clean cache
 
     def _initialize_kv_cache_mouse_and_keyboard(self, batch_size, dtype, device):
-        """Initialize per-block KV caches for the MG2 ActionModule's
-        mouse / keyboard attention.  Only needed when the generator is
-        an action-conditioned MG2 model.
-
-        Shapes follow pipeline/causal_diffusion_inference.py:
-          - keyboard: [B, cache_size, 16, 64]          (heads_num=16, head_dim=64)
-          - mouse:    [B * frame_seq, cache_size, 16, 64]  (per spatial token)
-        """
+        no_sync = os.environ.get("FORGEWM_DMD_OPT_NO_SYNC", "0") == "1"
         kv_cache_mouse = []
         kv_cache_keyboard = []
-        # Mouse/keyboard kv_cache is sized per-LATENT-FRAME (not per-token).
-        #
-        # IMPORTANT: at TRAIN time we always size to num_max_frames (the full
-        # rollout), regardless of local_attn_size.  Same reason as the main
-        # KV cache (see __init__ comment): if we sized to local_attn_size
-        # here, the eviction code path in ActionModule would mutate
-        # k/v in-place between forward and gradient_checkpointing's
-        # recompute, producing
-        #   CheckpointError: Recomputed values have different metadata
-        #   saved [880, 6, 16, 64]  vs  recomputed [880, 3, 16, 64]
-        # The sliding window is enforced semantically by the attention
-        # mask, NOT by physically truncating the cache.  Inference uses
-        # local_attn_size sizing (single-pass, no backward) — see
-        # pipeline/causal_inference.py for the inference path.
         kv_cache_size = self.num_max_frames
         for _ in range(self.num_transformer_blocks):
-            kv_cache_keyboard.append({
+            e_kbd = {
                 "k": torch.zeros([batch_size, kv_cache_size, 16, 64], dtype=dtype, device=device),
                 "v": torch.zeros([batch_size, kv_cache_size, 16, 64], dtype=dtype, device=device),
-                "global_end_index": torch.tensor([0], dtype=torch.long, device=device),
-                "local_end_index": torch.tensor([0], dtype=torch.long, device=device),
-            })
-            kv_cache_mouse.append({
+            }
+            e_mouse = {
                 "k": torch.zeros([batch_size * self.frame_seq_length, kv_cache_size, 16, 64], dtype=dtype, device=device),
                 "v": torch.zeros([batch_size * self.frame_seq_length, kv_cache_size, 16, 64], dtype=dtype, device=device),
-                "global_end_index": torch.tensor([0], dtype=torch.long, device=device),
-                "local_end_index": torch.tensor([0], dtype=torch.long, device=device),
-            })
+            }
+            if no_sync:
+                e_kbd["idx_state"] = _HostCacheIdx(0, 0)
+                e_mouse["idx_state"] = _HostCacheIdx(0, 0)
+            else:
+                e_kbd["global_end_index"] = torch.tensor([0], dtype=torch.long, device=device)
+                e_kbd["local_end_index"] = torch.tensor([0], dtype=torch.long, device=device)
+                e_mouse["global_end_index"] = torch.tensor([0], dtype=torch.long, device=device)
+                e_mouse["local_end_index"] = torch.tensor([0], dtype=torch.long, device=device)
+            kv_cache_keyboard.append(e_kbd)
+            kv_cache_mouse.append(e_mouse)
         self.kv_cache_mouse = kv_cache_mouse
         self.kv_cache_keyboard = kv_cache_keyboard
 
     def _initialize_crossattn_cache(self, batch_size, dtype, device):
-        """
-        Initialize a Per-GPU cross-attention cache for the Wan model.
-
-        For MG2 (I2V, CLIP visual_context) the context length is 257
-        (16x16 ViT tokens + cls token).  For legacy T2V (T5 text) it
-        was 512.  We pick based on whether action_config is present —
-        a proxy for "this is MG2".
-        """
+        no_sync = os.environ.get("FORGEWM_DMD_OPT_NO_SYNC", "0") == "1"
         ctx_len = 257 if getattr(self, "_use_mg2_ctx", True) else 512
         crossattn_cache = []
         for _ in range(self.num_transformer_blocks):
-            crossattn_cache.append({
-                "k": torch.zeros([batch_size, ctx_len, 12, 128], dtype=dtype, device=device),
-                "v": torch.zeros([batch_size, ctx_len, 12, 128], dtype=dtype, device=device),
-                "is_init": False
-            })
+            if no_sync:
+                crossattn_cache.append({"state": _CrossAttnCacheState()})
+            else:
+                crossattn_cache.append({
+                    "k": torch.zeros([batch_size, ctx_len, 12, 128], dtype=dtype, device=device),
+                    "v": torch.zeros([batch_size, ctx_len, 12, 128], dtype=dtype, device=device),
+                    "is_init": False
+                })
         self.crossattn_cache = crossattn_cache

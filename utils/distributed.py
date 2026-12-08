@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
 import os
@@ -6,6 +7,45 @@ import torch.distributed as dist
 from torch.distributed.fsdp import FullStateDictConfig, FullyShardedDataParallel as FSDP, MixedPrecision, ShardingStrategy, StateDictType
 from torch.distributed.fsdp.api import CPUOffload
 from torch.distributed.fsdp.wrap import size_based_auto_wrap_policy, transformer_auto_wrap_policy
+from torch.distributed.fsdp import _flat_param as _fsdp_flat_param
+from torch.distributed.fsdp import _runtime_utils as _fsdp_runtime_utils
+
+_HOLDABLE_STRATEGIES = (
+    _fsdp_flat_param.HandleShardingStrategy.FULL_SHARD,
+    _fsdp_flat_param.HandleShardingStrategy.HYBRID_SHARD,
+)
+_FSDP_HOLD_COUNTERS = {"enters": 0, "handles_held": 0}
+
+
+@contextmanager
+def fsdp_hold_unsharded(module: torch.nn.Module, reshard_on_exit: bool = True):
+    """Hold FSDP1 handles unsharded across multiple consecutive forwards of `module`.
+
+    Temporarily switches FULL_SHARD/HYBRID_SHARD handles to SHARD_GRAD_OP so that
+    `_post_forward_reshard` keeps the unsharded low-precision FlatParameter resident
+    (making subsequent forwards skip both fp32->bf16 cast and NCCL AllGather).
+    On exit, restores original strategies and frees unsharded buffers.
+    """
+    saved = []
+    for m in module.modules():
+        if isinstance(m, FSDP):
+            handle = getattr(m, "_handle", None)
+            if handle is not None and handle._sharding_strategy in _HOLDABLE_STRATEGIES:
+                saved.append((m, handle, handle._sharding_strategy))
+                handle._sharding_strategy = _fsdp_flat_param.HandleShardingStrategy.SHARD_GRAD_OP
+    _FSDP_HOLD_COUNTERS["enters"] += 1
+    _FSDP_HOLD_COUNTERS["handles_held"] += len(saved)
+    try:
+        yield
+    finally:
+        grad_enabled = torch.is_grad_enabled()
+        for m, handle, orig_strategy in saved:
+            handle._sharding_strategy = orig_strategy
+            if reshard_on_exit and not handle.needs_unshard():
+                # Match standard FULL_SHARD post-forward invariant: free all non-root
+                # handles (and root too when no backward will follow this forward).
+                if (not grad_enabled) or (not getattr(m, "_is_root", False)):
+                    _fsdp_runtime_utils._reshard(m, handle, True)
 
 
 def fsdp_state_dict(model):

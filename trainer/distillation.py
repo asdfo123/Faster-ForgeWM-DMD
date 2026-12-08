@@ -74,6 +74,15 @@ class Trainer:
             cpu_offload=getattr(config, "generator_cpu_offload", False)
         )
 
+        if os.environ.get("FORGEWM_DMD_OPT_REAL_BF16", "0") == "1" and config.mixed_precision:
+            # Cast frozen real_score parameters to bf16 before FSDP wrap so FSDP stores bf16
+            # shards and skips per-forward fp32->bf16 casts. Buffers and non-parameter attrs
+            # (e.g., complex128 freqs, fp32 RoPE cos/sin tables) are untouched.
+            with torch.no_grad():
+                for p in self.model.real_score.parameters():
+                    if p.is_floating_point() and p.dtype != torch.bfloat16:
+                        p.data = p.data.to(torch.bfloat16)
+
         self.model.real_score = fsdp_wrap(
             self.model.real_score,
             sharding_strategy=config.sharding_strategy,

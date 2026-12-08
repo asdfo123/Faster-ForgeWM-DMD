@@ -1,9 +1,12 @@
+import os
+from contextlib import nullcontext
 from pipeline import SelfForcingTrainingPipeline
 import torch.nn.functional as F
 from typing import Optional, Tuple
 import torch
 
 from model.base import SelfForcingModel
+from utils.distributed import fsdp_hold_unsharded
 
 
 class DMD(SelfForcingModel):
@@ -95,17 +98,23 @@ class DMD(SelfForcingModel):
         # Step 2: Compute the real score
         # We compute the conditional and unconditional prediction
         # and add them together to achieve cfg (https://arxiv.org/abs/2207.12598)
-        _, pred_real_image_cond = self.real_score(
-            noisy_image_or_video=noisy_image_or_video,
-            conditional_dict=conditional_dict,
-            timestep=timestep
+        _real_ctx = (
+            fsdp_hold_unsharded(self.real_score, reshard_on_exit=True)
+            if os.environ.get("FORGEWM_DMD_OPT_FSDP_HOLD", "0") == "1"
+            else nullcontext()
         )
+        with _real_ctx:
+            _, pred_real_image_cond = self.real_score(
+                noisy_image_or_video=noisy_image_or_video,
+                conditional_dict=conditional_dict,
+                timestep=timestep
+            )
 
-        _, pred_real_image_uncond = self.real_score(
-            noisy_image_or_video=noisy_image_or_video,
-            conditional_dict=unconditional_dict,
-            timestep=timestep
-        )
+            _, pred_real_image_uncond = self.real_score(
+                noisy_image_or_video=noisy_image_or_video,
+                conditional_dict=unconditional_dict,
+                timestep=timestep
+            )
 
         pred_real_image = pred_real_image_cond + (
             pred_real_image_cond - pred_real_image_uncond

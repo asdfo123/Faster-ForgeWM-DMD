@@ -294,7 +294,23 @@ class ActionModule(nn.Module):
                     # kv_cache fix in causal_model.py).  In full-causal (-1), the
                     # cache is sized to fit the whole rollout; rolling it in-place
                     # during training breaks backward.
-                    if self.local_attn_size != -1 and (current_end > kv_cache_mouse["global_end_index"].item()) and (
+                    idx_state_m = kv_cache_mouse.get("idx_state", None)
+                    if idx_state_m is not None:
+                        g_end_m = idx_state_m.global_end
+                        l_end_m = idx_state_m.local_end
+                        if self.local_attn_size != -1 and (current_end > g_end_m) and (num_new_tokens + l_end_m > kv_cache_size):
+                            num_evicted_tokens = num_new_tokens + l_end_m - kv_cache_size
+                            num_rolled_tokens = l_end_m - num_evicted_tokens - sink_tokens
+                            kv_cache_mouse["k"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                                kv_cache_mouse["k"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                            kv_cache_mouse["v"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                                kv_cache_mouse["v"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                            local_end_index = l_end_m + current_end - g_end_m - num_evicted_tokens
+                            local_start_index = local_end_index - num_new_tokens
+                        else:
+                            local_end_index = l_end_m + current_end - g_end_m
+                            local_start_index = local_end_index - num_new_tokens
+                    elif self.local_attn_size != -1 and (current_end > kv_cache_mouse["global_end_index"].item()) and (
                         num_new_tokens + kv_cache_mouse["local_end_index"].item() > kv_cache_size):
                         num_evicted_tokens = num_new_tokens + kv_cache_mouse["local_end_index"].item() - kv_cache_size
                         num_rolled_tokens = kv_cache_mouse["local_end_index"].item() - num_evicted_tokens - sink_tokens
@@ -328,8 +344,12 @@ class ActionModule(nn.Module):
                         attn = flash_attn_func(
                             q, _km, _vm,
                         )
-                    kv_cache_mouse["global_end_index"].fill_(current_end)
-                    kv_cache_mouse["local_end_index"].fill_(local_end_index)
+                    if idx_state_m is not None:
+                        idx_state_m.global_end = current_end
+                        idx_state_m.local_end = local_end_index
+                    else:
+                        kv_cache_mouse["global_end_index"].fill_(current_end)
+                        kv_cache_mouse["local_end_index"].fill_(local_end_index)
             else:
                 attn = flash_attn_func(
                         q, # 880, f, 16, 64
@@ -423,7 +443,23 @@ class ActionModule(nn.Module):
                         kv_cache_size = kv_cache_keyboard["k"].shape[1]
                         num_new_tokens = k.shape[1]
 
-                        if self.local_attn_size != -1 and (current_end > kv_cache_keyboard["global_end_index"].item()) and (
+                        idx_state_k = kv_cache_keyboard.get("idx_state", None)
+                        if idx_state_k is not None:
+                            g_end_k = idx_state_k.global_end
+                            l_end_k = idx_state_k.local_end
+                            if self.local_attn_size != -1 and (current_end > g_end_k) and (num_new_tokens + l_end_k > kv_cache_size):
+                                num_evicted_tokens = num_new_tokens + l_end_k - kv_cache_size
+                                num_rolled_tokens = l_end_k - num_evicted_tokens - sink_tokens
+                                kv_cache_keyboard["k"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                                    kv_cache_keyboard["k"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                                kv_cache_keyboard["v"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                                    kv_cache_keyboard["v"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                                local_end_index = l_end_k + current_end - g_end_k - num_evicted_tokens
+                                local_start_index = local_end_index - num_new_tokens
+                            else:
+                                local_end_index = l_end_k + current_end - g_end_k
+                                local_start_index = local_end_index - num_new_tokens
+                        elif self.local_attn_size != -1 and (current_end > kv_cache_keyboard["global_end_index"].item()) and (
                             num_new_tokens + kv_cache_keyboard["local_end_index"].item() > kv_cache_size):
                             num_evicted_tokens = num_new_tokens + kv_cache_keyboard["local_end_index"].item() - kv_cache_size
                             num_rolled_tokens = kv_cache_keyboard["local_end_index"].item() - num_evicted_tokens - sink_tokens
@@ -455,8 +491,12 @@ class ActionModule(nn.Module):
                                 kv_cache_keyboard["v"][:, max(0, local_end_index - max_attention_size):local_end_index].repeat(S, 1, 1, 1),
                             )
 
-                        kv_cache_keyboard["global_end_index"].fill_(current_end)
-                        kv_cache_keyboard["local_end_index"].fill_(local_end_index)
+                        if idx_state_k is not None:
+                            idx_state_k.global_end = current_end
+                            idx_state_k.local_end = local_end_index
+                        else:
+                            kv_cache_keyboard["global_end_index"].fill_(current_end)
+                            kv_cache_keyboard["local_end_index"].fill_(local_end_index)
                 else:
                     attn = flash_attn_func(
                             q, # 1, f*880, 16, 64
@@ -504,7 +544,23 @@ class ActionModule(nn.Module):
                         num_new_tokens = k.shape[1]
 
 
-                        if self.local_attn_size != -1 and (current_end > kv_cache_keyboard["global_end_index"].item()) and (
+                        idx_state_k2 = kv_cache_keyboard.get("idx_state", None)
+                        if idx_state_k2 is not None:
+                            g_end_k2 = idx_state_k2.global_end
+                            l_end_k2 = idx_state_k2.local_end
+                            if self.local_attn_size != -1 and (current_end > g_end_k2) and (num_new_tokens + l_end_k2 > kv_cache_size):
+                                num_evicted_tokens = num_new_tokens + l_end_k2 - kv_cache_size
+                                num_rolled_tokens = l_end_k2 - num_evicted_tokens - sink_tokens
+                                kv_cache_keyboard["k"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                                    kv_cache_keyboard["k"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                                kv_cache_keyboard["v"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                                    kv_cache_keyboard["v"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                                local_end_index = l_end_k2 + current_end - g_end_k2 - num_evicted_tokens
+                                local_start_index = local_end_index - num_new_tokens
+                            else:
+                                local_end_index = l_end_k2 + current_end - g_end_k2
+                                local_start_index = local_end_index - num_new_tokens
+                        elif self.local_attn_size != -1 and (current_end > kv_cache_keyboard["global_end_index"].item()) and (
                             num_new_tokens + kv_cache_keyboard["local_end_index"].item() > kv_cache_size):
                             num_evicted_tokens = num_new_tokens + kv_cache_keyboard["local_end_index"].item() - kv_cache_size
                             num_rolled_tokens = kv_cache_keyboard["local_end_index"].item() - num_evicted_tokens - sink_tokens
@@ -532,8 +588,12 @@ class ActionModule(nn.Module):
                             q, _kk, _vk,
                             # causal=is_causal
                         )
-                        kv_cache_keyboard["global_end_index"].fill_(current_end)
-                        kv_cache_keyboard["local_end_index"].fill_(local_end_index)
+                        if idx_state_k2 is not None:
+                            idx_state_k2.global_end = current_end
+                            idx_state_k2.local_end = local_end_index
+                        else:
+                            kv_cache_keyboard["global_end_index"].fill_(current_end)
+                            kv_cache_keyboard["local_end_index"].fill_(local_end_index)
                 else:
                     attn = flash_attn_func(
                             q, # 1, f*880, 16, 64

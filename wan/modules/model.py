@@ -240,7 +240,18 @@ class WanI2VCrossAttention(WanSelfAttention):
         # compute query, key, value
         q = self.norm_q(self.q(x)).view(b, -1, n, d)
         if crossattn_cache is not None:
-            if not crossattn_cache["is_init"]:
+            ca_state = crossattn_cache.get("state", None)
+            if ca_state is not None:
+                if not ca_state.is_init:
+                    ca_state.is_init = True
+                    k = self.norm_k(self.k(context)).view(b, -1, n, d)
+                    v = self.v(context).view(b, -1, n, d)
+                    ca_state.k = k
+                    ca_state.v = v
+                else:
+                    k = ca_state.k
+                    v = ca_state.v
+            elif not crossattn_cache["is_init"]:
                 crossattn_cache["is_init"] = True
                 k = self.norm_k(self.k(context)).view(b, -1, n, d)
                 v = self.v(context).view(b, -1, n, d)
@@ -702,7 +713,7 @@ class WanModel(ModelMixin, ConfigMixin, FromOriginalModelMixin, PeftAdapterMixin
             # Save the last `full_save_blocks` completely (so backward frees them before
             # recomputing earlier blocks) and on earlier blocks keep expensive self-attention
             # un-checkpointed while checkpointing only cross_attn + action_model + ffn.
-            full_save_blocks = int(os.environ.get("FORGEWM_DMD_OPT_FAKE_FULL_SAVE_BLOCKS", "14"))
+            full_save_blocks = int(os.environ.get("FORGEWM_DMD_OPT_FAKE_FULL_SAVE_BLOCKS", "10"))
             ckpt_cutoff = max(0, len(self.blocks) - full_save_blocks)
             for ii, block in enumerate(self.blocks):
                 if ii < ckpt_cutoff:

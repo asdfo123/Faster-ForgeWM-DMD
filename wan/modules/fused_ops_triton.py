@@ -15,9 +15,30 @@ Fused operators:
 4. fused_adaln_layernorm:    Fused LayerNorm(x, no affine) * (1 + scale) + shift.
 5. fused_gated_residual:     Fused x + y * gate.
 """
+import os
 import torch
 import triton
 import triton.language as tl
+
+
+def _as_2d_rows(t: torch.Tensor, G: int, C: int) -> torch.Tensor:
+    """Zero-copy [G, C] view for strided AdaLN/gate chunk views when inner dim is contiguous."""
+    if os.environ.get("FORGEWM_DMD_OPT_ZERO_COPY", "0") == "1":
+        if t.ndim == 4 and t.shape[0] == 1 and t.shape[2] == 1:
+            t2 = t.squeeze(0).squeeze(1)
+            if t2.stride(1) == 1:
+                return t2
+        elif t.ndim == 3 and t.shape[0] == 1:
+            t2 = t.squeeze(0)
+            if t2.stride(1) == 1:
+                return t2
+        elif t.ndim == 3 and t.shape[1] == 1:
+            t2 = t.squeeze(1)
+            if t2.stride(1) == 1:
+                return t2
+        t2 = t.reshape(G, C)
+        return t2 if t2.stride(1) == 1 else t2.contiguous()
+    return t.reshape(G, C).contiguous()
 
 # ---------------------------------------------------------------------------
 # 1. Fused QK-RMSNorm + 3D-RoPE (1 kernel for both Q and K, cached 3D cos/sin)
@@ -238,6 +259,7 @@ def fused_qk_norm_rope_3d(
     w_q: torch.Tensor, w_k: torch.Tensor,
     grid_sizes, freqs: torch.Tensor, eps: float,
     num_heads: int, head_dim: int, start_frame: int = 0,
+    ko_out: torch.Tensor = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Fused Q/K RMSNorm + 3D RoPE. Returns (q_roped, k_roped) of shape [B, S, num_heads, head_dim]."""
     f, h, w = grid_sizes.tolist() if isinstance(grid_sizes, torch.Tensor) else grid_sizes
@@ -254,7 +276,10 @@ def fused_qk_norm_rope_3d(
     if k2.stride(1) != 1:
         k2 = k2.contiguous()
     qo = torch.empty((N, C), device=q_raw.device, dtype=q_raw.dtype)
-    ko = torch.empty((N, C), device=k_raw.device, dtype=k_raw.dtype)
+    if ko_out is not None and ko_out.is_contiguous() and ko_out.dtype == k_raw.dtype:
+        ko = ko_out.view(N, C)
+    else:
+        ko = torch.empty((N, C), device=k_raw.device, dtype=k_raw.dtype)
     block_c = triton.next_power_of_2(C)
     _qk_norm_rope_3d_fwd_kernel[(2 * N,)](
         q2, k2, w_q, w_k, cos, sin,
@@ -894,8 +919,8 @@ class _FusedAdaLNFn(torch.autograd.Function):
         x2 = x.reshape(N, C)
         if x2.stride(1) != 1:
             x2 = x2.contiguous()
-        sc2 = scale.reshape(G, C).contiguous()
-        sh2 = shift.reshape(G, C).contiguous()
+        sc2 = _as_2d_rows(scale, G, C)
+        sh2 = _as_2d_rows(shift, G, C)
         y2 = torch.empty((N, C), device=x.device, dtype=x.dtype)
         mean = torch.empty((N,), device=x.device, dtype=torch.float32)
         rstd = torch.empty((N,), device=x.device, dtype=torch.float32)
@@ -956,8 +981,8 @@ def fused_adaln_layernorm(
     x2 = x.reshape(N, C)
     if x2.stride(1) != 1:
         x2 = x2.contiguous()
-    sc2 = scale.reshape(G, C).contiguous()
-    sh2 = shift.reshape(G, C).contiguous()
+    sc2 = _as_2d_rows(scale, G, C)
+    sh2 = _as_2d_rows(shift, G, C)
     y2 = torch.empty((N, C), device=x.device, dtype=out_dtype)
     block_c = triton.next_power_of_2(C)
     _adaln_ln_fwd_kernel[(N,)](
@@ -1041,7 +1066,7 @@ class _FusedGatedResFn(torch.autograd.Function):
             x2 = x2.contiguous()
         if y2.stride(1) != 1:
             y2 = y2.contiguous()
-        g2 = gate.reshape(G, C).contiguous()
+        g2 = _as_2d_rows(gate, G, C)
         out2 = torch.empty((N, C), device=x.device, dtype=x.dtype)
         block_c = triton.next_power_of_2(C)
         block_m = 4
@@ -1100,7 +1125,7 @@ def fused_gated_residual(
         x2 = x2.contiguous()
     if y2.stride(1) != 1:
         y2 = y2.contiguous()
-    g2 = gate.reshape(G, C).contiguous()
+    g2 = _as_2d_rows(gate, G, C)
     out2 = torch.empty((N, C), device=x.device, dtype=out_dtype)
     block_c = triton.next_power_of_2(C)
     block_m = 4

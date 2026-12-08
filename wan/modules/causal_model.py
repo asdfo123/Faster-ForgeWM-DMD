@@ -210,6 +210,8 @@ class CausalWanSelfAttention(nn.Module):
             )[:, :, :-padded_length].transpose(2, 1)
         else:
             assert grid_sizes.ndim == 1
+            idx_state = kv_cache.get("idx_state", None)
+            _direct_kv_written = False
             if (
                 os.environ.get("FORGEWM_DMD_OPT_FUSED_OPS", "0") == "1"
                 and self.qk_norm and x.is_cuda and freqs.is_cuda
@@ -217,26 +219,77 @@ class CausalWanSelfAttention(nn.Module):
                 f_, h_, w_ = grid_sizes.tolist()
                 frame_seqlen = h_ * w_
                 current_start_frame = current_start // frame_seqlen
+                _use_zero_copy_kv = (
+                    os.environ.get("FORGEWM_DMD_OPT_ZERO_COPY", "0") == "1"
+                    and not torch.is_grad_enabled()
+                    and idx_state is not None
+                    and b == 1
+                    and s == f_ * frame_seqlen
+                )
+                k_slot = None
+                v_slot = None
+                if _use_zero_copy_kv:
+                    g_end0 = idx_state.global_end
+                    l_end0 = idx_state.local_end
+                    c_end0 = current_start + s
+                    kv_cache_size0 = kv_cache["k"].shape[1]
+                    if not (self.local_attn_size != -1 and (c_end0 > g_end0) and (s + l_end0 > kv_cache_size0)):
+                        loc_end0 = l_end0 + c_end0 - g_end0
+                        loc_start0 = loc_end0 - s
+                        _ks = kv_cache["k"][:, loc_start0:loc_end0]
+                        _vs = kv_cache["v"][:, loc_start0:loc_end0]
+                        if _ks.is_contiguous() and _vs.is_contiguous():
+                            k_slot = _ks
+                            v_slot = _vs
                 q_raw = self.q(x)
                 k_raw = self.k(x)
-                v = self.v(x).view(b, s, n, d)
                 if (
-                    s == f_ * frame_seqlen
+                    k_slot is not None
                     and q_raw.dtype == k_raw.dtype == self.norm_q.weight.dtype == self.norm_k.weight.dtype
+                    and k_slot.dtype == k_raw.dtype
                 ):
                     roped_query, roped_key = fused_qk_norm_rope_3d(
                         q_raw, k_raw,
                         self.norm_q.weight, self.norm_k.weight,
                         (f_, h_, w_), freqs, self.norm_q.eps, n, d,
                         start_frame=current_start_frame,
+                        ko_out=k_slot,
                     )
+                    if (
+                        self.v.bias is not None
+                        and x.dtype == self.v.weight.dtype == v_slot.dtype
+                        and x.is_contiguous()
+                    ):
+                        torch.addmm(
+                            self.v.bias,
+                            x.view(s, -1),
+                            self.v.weight.t(),
+                            out=v_slot.view(s, -1),
+                        )
+                        v = v_slot
+                    else:
+                        v = self.v(x).view(b, s, n, d)
+                        v_slot.copy_(v)
+                    _direct_kv_written = True
                 else:
-                    q = self.norm_q(q_raw).view(b, s, n, d)
-                    k = self.norm_k(k_raw).view(b, s, n, d)
-                    roped_query = causal_rope_apply(
-                        q, grid_sizes, freqs, start_frame=current_start_frame).type_as(v)
-                    roped_key = causal_rope_apply(
-                        k, grid_sizes, freqs, start_frame=current_start_frame).type_as(v)
+                    v = self.v(x).view(b, s, n, d)
+                    if (
+                        s == f_ * frame_seqlen
+                        and q_raw.dtype == k_raw.dtype == self.norm_q.weight.dtype == self.norm_k.weight.dtype
+                    ):
+                        roped_query, roped_key = fused_qk_norm_rope_3d(
+                            q_raw, k_raw,
+                            self.norm_q.weight, self.norm_k.weight,
+                            (f_, h_, w_), freqs, self.norm_q.eps, n, d,
+                            start_frame=current_start_frame,
+                        )
+                    else:
+                        q = self.norm_q(q_raw).view(b, s, n, d)
+                        k = self.norm_k(k_raw).view(b, s, n, d)
+                        roped_query = causal_rope_apply(
+                            q, grid_sizes, freqs, start_frame=current_start_frame).type_as(v)
+                        roped_key = causal_rope_apply(
+                            k, grid_sizes, freqs, start_frame=current_start_frame).type_as(v)
             else:
                 q, k, v = qkv_fn(x) # B, F, HW, C
                 frame_seqlen = math.prod(grid_sizes[1:]).item()
@@ -259,26 +312,28 @@ class CausalWanSelfAttention(nn.Module):
             # we must never roll it — doing so would in-place mutate the
             # saved `kv_cache["k"]` view that an earlier block's attention
             # captured for backward, triggering a version mismatch.
-            idx_state = kv_cache.get("idx_state", None)
             if idx_state is not None:
-                g_end = idx_state.global_end
-                l_end = idx_state.local_end
-                if self.local_attn_size != -1 and (current_end > g_end) and (num_new_tokens + l_end > kv_cache_size):
-                    num_evicted_tokens = num_new_tokens + l_end - kv_cache_size
-                    num_rolled_tokens = l_end - num_evicted_tokens - sink_tokens
-                    kv_cache["k"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
-                        kv_cache["k"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
-                    kv_cache["v"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
-                        kv_cache["v"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
-                    local_end_index = l_end + current_end - g_end - num_evicted_tokens
-                    local_start_index = local_end_index - num_new_tokens
-                    kv_cache["k"][:, local_start_index:local_end_index] = roped_key
-                    kv_cache["v"][:, local_start_index:local_end_index] = v
+                if _direct_kv_written:
+                    local_end_index = loc_end0
                 else:
-                    local_end_index = l_end + current_end - g_end
-                    local_start_index = local_end_index - num_new_tokens
-                    kv_cache["k"][:, local_start_index:local_end_index] = roped_key
-                    kv_cache["v"][:, local_start_index:local_end_index] = v
+                    g_end = idx_state.global_end
+                    l_end = idx_state.local_end
+                    if self.local_attn_size != -1 and (current_end > g_end) and (num_new_tokens + l_end > kv_cache_size):
+                        num_evicted_tokens = num_new_tokens + l_end - kv_cache_size
+                        num_rolled_tokens = l_end - num_evicted_tokens - sink_tokens
+                        kv_cache["k"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                            kv_cache["k"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                        kv_cache["v"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                            kv_cache["v"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                        local_end_index = l_end + current_end - g_end - num_evicted_tokens
+                        local_start_index = local_end_index - num_new_tokens
+                        kv_cache["k"][:, local_start_index:local_end_index] = roped_key
+                        kv_cache["v"][:, local_start_index:local_end_index] = v
+                    else:
+                        local_end_index = l_end + current_end - g_end
+                        local_start_index = local_end_index - num_new_tokens
+                        kv_cache["k"][:, local_start_index:local_end_index] = roped_key
+                        kv_cache["v"][:, local_start_index:local_end_index] = v
                 x = attention(
                     roped_query,
                     kv_cache["k"][:, max(0, local_end_index - max_attention_size):local_end_index],

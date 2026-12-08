@@ -1,9 +1,11 @@
 from typing import Any, List, Tuple, Optional, Union, Dict
+import os
 from einops import rearrange
 from flash_attn import flash_attn_func
 import torch
 import torch.nn as nn
 from .posemb_layers import apply_rotary_emb, get_nd_rotary_pos_embed
+from .action_attn_triton import tiny_seq_attn
 import math
 from torch.nn.attention.flex_attention import flex_attention
 
@@ -208,7 +210,6 @@ class ActionModule(nn.Module):
         freqs_cis = (self.freqs_cos, self.freqs_sin)
 
         if not ((N_feats == tt and ((is_causal and kv_cache_mouse == None) or not is_causal)) or ((N_frames - 1) // self.vae_time_compression_ratio + 1 == start_frame + num_frame_per_block and is_causal)):
-            import os
             if os.environ.get("RANK", "0") == "0":
                 print(f"[DEBUG action_module assert] N_frames={N_frames} N_feats={N_feats} tt={tt} start_frame={start_frame} num_frame_per_block={num_frame_per_block} is_causal={is_causal} kv_cache_mouse_is_None={kv_cache_mouse is None}", flush=True)
         assert (N_feats == tt and ((is_causal and kv_cache_mouse == None) or not is_causal)) or ((N_frames - 1) // self.vae_time_compression_ratio + 1 == start_frame + num_frame_per_block and is_causal)
@@ -336,7 +337,14 @@ class ActionModule(nn.Module):
                     if torch.is_grad_enabled():
                         _km = _km.clone()
                         _vm = _vm.clone()
-                    if FLASH_ATTN_3_AVAILABLE:
+                    if (
+                        os.environ.get("FORGEWM_DMD_OPT_ACTION_ATTN", "0") == "1"
+                        and q.is_cuda and q.shape[-1] == 64
+                        and q.shape[1] <= 32 and _km.shape[1] <= 32
+                        and q.dtype == _km.dtype == _vm.dtype
+                    ):
+                        attn = tiny_seq_attn(q, _km, _vm)
+                    elif FLASH_ATTN_3_AVAILABLE:
                         attn, attn_prob = flash_attn_interface.flash_attn_func(
                             q, _km, _vm,
                         )
@@ -351,11 +359,19 @@ class ActionModule(nn.Module):
                         kv_cache_mouse["global_end_index"].fill_(current_end)
                         kv_cache_mouse["local_end_index"].fill_(local_end_index)
             else:
-                attn = flash_attn_func(
-                        q, # 880, f, 16, 64
-                        k, # 880, f, 16, 64
-                        v, # 880, f, 16, 64
-                    )
+                if (
+                    os.environ.get("FORGEWM_DMD_OPT_ACTION_ATTN", "0") == "1"
+                    and q.is_cuda and q.shape[-1] == 64
+                    and q.shape[1] <= 32 and k.shape[1] <= 32
+                    and q.dtype == k.dtype == v.dtype
+                ):
+                    attn = tiny_seq_attn(q, k, v)
+                else:
+                    attn = flash_attn_func(
+                            q, # 880, f, 16, 64
+                            k, # 880, f, 16, 64
+                            v, # 880, f, 16, 64
+                        )
             # Compute cu_squlens and max_seqlen for flash attention
             # qk norm
             attn = rearrange(attn, '(b S) T h d -> b (T S) (h d)',b=B)
@@ -398,50 +414,36 @@ class ActionModule(nn.Module):
             if use_rope_keyboard: 
                 B, TS, H, D = q.shape
                 T_ = TS // S 
-                q = q.view(B, T_, S, H, D).transpose(1, 2).reshape(B * S, T_, H, D)
-                q, k = apply_rotary_emb(q, k, freqs_cis, start_offset = start_frame,head_first=False)
+                if (
+                    os.environ.get("FORGEWM_DMD_OPT_ACTION_ATTN", "0") == "1"
+                    and B == 1
+                    and ((not is_causal) or (kv_cache_keyboard is not None))
+                ):
+                    # Dense keyboard attention fast path: K/V are shared across all S spatial tokens.
+                    # Apply RoPE in [1, T_, S, H, D] layout (no T_<->S transpose) and run attention
+                    # with Q=[1, T_*S, H, D], K/V=[1, Lk, H, D] (no .repeat(S)/.expand(S)).
+                    cos_k = freqs_cis[0][start_frame:start_frame + T_].to(q.device)
+                    sin_k = freqs_cis[1][start_frame:start_frame + T_].to(q.device)
+                    q5 = q.view(1, T_, S, H, D).float()
+                    q_r, q_i = q5.reshape(1, T_, S, H, D // 2, 2).unbind(-1)
+                    q_rot = torch.stack((-q_i, q_r), dim=-1).flatten(4)
+                    q_dense = (q5 * cos_k.view(1, T_, 1, 1, D) + q_rot * sin_k.view(1, T_, 1, 1, D)).type_as(q).reshape(1, TS, H, D)
 
-                k1, k2, k3, k4 = k.shape
-                k = k.expand(S, k2, k3, k4)
-                v = v.expand(S, k2, k3, k4)
+                    k_f = k.float()
+                    k_r, k_i = k_f.reshape(1, T_, H, D // 2, 2).unbind(-1)
+                    k_rot = torch.stack((-k_i, k_r), dim=-1).flatten(3)
+                    k_rot_out = (k_f * cos_k.view(1, T_, 1, D) + k_rot * sin_k.view(1, T_, 1, D)).type_as(k)
 
-
-                if is_causal:
-                    if kv_cache_keyboard is None:
-                        assert q.shape[0] == k.shape[0] and q.shape[0] % S == 0 
-
-                        padded_length = math.ceil(q.shape[1] / 32) * 32 - q.shape[1]
-                        padded_q = torch.cat(
-                            [q,
-                                torch.zeros([q.shape[0], padded_length, q.shape[2], q.shape[3]],
-                                            device=q.device, dtype=v.dtype)],
-                            dim=1
-                        )
-                        padded_k = torch.cat(
-                            [k, torch.zeros([k.shape[0], padded_length, k.shape[2], k.shape[3]],
-                                                    device=k.device, dtype=v.dtype)],
-                            dim=1
-                        )
-                        padded_v = torch.cat(
-                            [v, torch.zeros([v.shape[0], padded_length, v.shape[2], v.shape[3]],
-                                            device=v.device, dtype=v.dtype)],
-                            dim=1
-                        )
-                        attn = flex_attention(
-                            query=padded_q.transpose(2, 1), # after: B, HW, F, C
-                            key=padded_k.transpose(2, 1),
-                            value=padded_v.transpose(2, 1),
-                            block_mask=block_mask_keyboard
-                        )[:, :, :-padded_length].transpose(2, 1)
-                    else:
+                    det = torch.are_deterministic_algorithms_enabled()
+                    if is_causal:
                         current_start = start_frame
-                        current_end = current_start + k.shape[1]
-                        assert k.shape[1] == num_frame_per_block
+                        current_end = current_start + k_rot_out.shape[1]
+                        assert k_rot_out.shape[1] == num_frame_per_block
                         sink_size = 0
                         max_attention_size = self.local_attn_size if self.local_attn_size != -1 else 15
                         sink_tokens = sink_size * 1
                         kv_cache_size = kv_cache_keyboard["k"].shape[1]
-                        num_new_tokens = k.shape[1]
+                        num_new_tokens = k_rot_out.shape[1]
 
                         idx_state_k = kv_cache_keyboard.get("idx_state", None)
                         if idx_state_k is not None:
@@ -467,44 +469,148 @@ class ActionModule(nn.Module):
                                 kv_cache_keyboard["k"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
                             kv_cache_keyboard["v"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
                                 kv_cache_keyboard["v"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
-                            # Insert the new keys/values at the end
                             local_end_index = kv_cache_keyboard["local_end_index"].item() + current_end - \
                                 kv_cache_keyboard["global_end_index"].item() - num_evicted_tokens
                             local_start_index = local_end_index - num_new_tokens
                         else:
                             local_end_index = kv_cache_keyboard["local_end_index"].item() + current_end - kv_cache_keyboard["global_end_index"].item()
                             local_start_index = local_end_index - num_new_tokens
-                        assert k.shape[0] == S # BS == 1 or the cache should not be saved/ load method should be modified
-                        kv_cache_keyboard["k"][:, local_start_index:local_end_index] = k[:1]
-                        kv_cache_keyboard["v"][:, local_start_index:local_end_index] = v[:1]
 
+                        kv_cache_keyboard["k"][:, local_start_index:local_end_index] = k_rot_out
+                        kv_cache_keyboard["v"][:, local_start_index:local_end_index] = v
+                        _kk = kv_cache_keyboard["k"][:, max(0, local_end_index - max_attention_size):local_end_index]
+                        _vk = kv_cache_keyboard["v"][:, max(0, local_end_index - max_attention_size):local_end_index]
+                        if torch.is_grad_enabled():
+                            _kk = _kk.clone()
+                            _vk = _vk.clone()
                         if FLASH_ATTN_3_AVAILABLE:
-                            attn, attn_prob = flash_attn_interface.flash_attn_func(
-                                q,
-                                kv_cache_keyboard["k"][:, max(0, local_end_index - max_attention_size):local_end_index].repeat(S, 1, 1, 1),
-                                kv_cache_keyboard["v"][:, max(0, local_end_index - max_attention_size):local_end_index].repeat(S, 1, 1, 1),
-                            )
+                            attn_res = flash_attn_interface.flash_attn_func(q_dense, _kk, _vk, causal=False, deterministic=det)
+                            attn = attn_res[0] if isinstance(attn_res, tuple) else attn_res
                         else:
-                            attn = flash_attn_func(
-                                q,
-                                kv_cache_keyboard["k"][:, max(0, local_end_index - max_attention_size):local_end_index].repeat(S, 1, 1, 1),
-                                kv_cache_keyboard["v"][:, max(0, local_end_index - max_attention_size):local_end_index].repeat(S, 1, 1, 1),
-                            )
-
+                            attn = flash_attn_func(q_dense, _kk, _vk, causal=False, deterministic=det)
                         if idx_state_k is not None:
                             idx_state_k.global_end = current_end
                             idx_state_k.local_end = local_end_index
                         else:
                             kv_cache_keyboard["global_end_index"].fill_(current_end)
                             kv_cache_keyboard["local_end_index"].fill_(local_end_index)
+                    else:
+                        _kk = k_rot_out.contiguous()
+                        _vk = v.contiguous()
+                        if FLASH_ATTN_3_AVAILABLE:
+                            attn_res = flash_attn_interface.flash_attn_func(q_dense, _kk, _vk, causal=False, deterministic=det)
+                            attn = attn_res[0] if isinstance(attn_res, tuple) else attn_res
+                        else:
+                            attn = flash_attn_func(q_dense, _kk, _vk, causal=False, deterministic=det)
+                    attn = attn.reshape(1, TS, H * D)
                 else:
-                    attn = flash_attn_func(
-                            q, # 1, f*880, 16, 64
-                            k, # 1, f, 16, 64
-                            v, # 1, f, 16, 64
-                            causal=False,
-                        )
-                attn = rearrange(attn, '(B S) T H D -> B (T S) (H D)', S=S)
+                    q = q.view(B, T_, S, H, D).transpose(1, 2).reshape(B * S, T_, H, D)
+                    q, k = apply_rotary_emb(q, k, freqs_cis, start_offset = start_frame,head_first=False)
+
+                    k1, k2, k3, k4 = k.shape
+                    k = k.expand(S, k2, k3, k4)
+                    v = v.expand(S, k2, k3, k4)
+
+
+                    if is_causal:
+                        if kv_cache_keyboard is None:
+                            assert q.shape[0] == k.shape[0] and q.shape[0] % S == 0 
+
+                            padded_length = math.ceil(q.shape[1] / 32) * 32 - q.shape[1]
+                            padded_q = torch.cat(
+                                [q,
+                                    torch.zeros([q.shape[0], padded_length, q.shape[2], q.shape[3]],
+                                                device=q.device, dtype=v.dtype)],
+                                dim=1
+                            )
+                            padded_k = torch.cat(
+                                [k, torch.zeros([k.shape[0], padded_length, k.shape[2], k.shape[3]],
+                                                        device=k.device, dtype=v.dtype)],
+                                dim=1
+                            )
+                            padded_v = torch.cat(
+                                [v, torch.zeros([v.shape[0], padded_length, v.shape[2], v.shape[3]],
+                                                device=v.device, dtype=v.dtype)],
+                                dim=1
+                            )
+                            attn = flex_attention(
+                                query=padded_q.transpose(2, 1), # after: B, HW, F, C
+                                key=padded_k.transpose(2, 1),
+                                value=padded_v.transpose(2, 1),
+                                block_mask=block_mask_keyboard
+                            )[:, :, :-padded_length].transpose(2, 1)
+                        else:
+                            current_start = start_frame
+                            current_end = current_start + k.shape[1]
+                            assert k.shape[1] == num_frame_per_block
+                            sink_size = 0
+                            max_attention_size = self.local_attn_size if self.local_attn_size != -1 else 15
+                            sink_tokens = sink_size * 1
+                            kv_cache_size = kv_cache_keyboard["k"].shape[1]
+                            num_new_tokens = k.shape[1]
+
+                            idx_state_k = kv_cache_keyboard.get("idx_state", None)
+                            if idx_state_k is not None:
+                                g_end_k = idx_state_k.global_end
+                                l_end_k = idx_state_k.local_end
+                                if self.local_attn_size != -1 and (current_end > g_end_k) and (num_new_tokens + l_end_k > kv_cache_size):
+                                    num_evicted_tokens = num_new_tokens + l_end_k - kv_cache_size
+                                    num_rolled_tokens = l_end_k - num_evicted_tokens - sink_tokens
+                                    kv_cache_keyboard["k"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                                        kv_cache_keyboard["k"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                                    kv_cache_keyboard["v"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                                        kv_cache_keyboard["v"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                                    local_end_index = l_end_k + current_end - g_end_k - num_evicted_tokens
+                                    local_start_index = local_end_index - num_new_tokens
+                                else:
+                                    local_end_index = l_end_k + current_end - g_end_k
+                                    local_start_index = local_end_index - num_new_tokens
+                            elif self.local_attn_size != -1 and (current_end > kv_cache_keyboard["global_end_index"].item()) and (
+                                num_new_tokens + kv_cache_keyboard["local_end_index"].item() > kv_cache_size):
+                                num_evicted_tokens = num_new_tokens + kv_cache_keyboard["local_end_index"].item() - kv_cache_size
+                                num_rolled_tokens = kv_cache_keyboard["local_end_index"].item() - num_evicted_tokens - sink_tokens
+                                kv_cache_keyboard["k"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                                    kv_cache_keyboard["k"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                                kv_cache_keyboard["v"][:, sink_tokens:sink_tokens + num_rolled_tokens] = \
+                                    kv_cache_keyboard["v"][:, sink_tokens + num_evicted_tokens:sink_tokens + num_evicted_tokens + num_rolled_tokens].clone()
+                                # Insert the new keys/values at the end
+                                local_end_index = kv_cache_keyboard["local_end_index"].item() + current_end - \
+                                    kv_cache_keyboard["global_end_index"].item() - num_evicted_tokens
+                                local_start_index = local_end_index - num_new_tokens
+                            else:
+                                local_end_index = kv_cache_keyboard["local_end_index"].item() + current_end - kv_cache_keyboard["global_end_index"].item()
+                                local_start_index = local_end_index - num_new_tokens
+                            assert k.shape[0] == S # BS == 1 or the cache should not be saved/ load method should be modified
+                            kv_cache_keyboard["k"][:, local_start_index:local_end_index] = k[:1]
+                            kv_cache_keyboard["v"][:, local_start_index:local_end_index] = v[:1]
+
+                            if FLASH_ATTN_3_AVAILABLE:
+                                attn, attn_prob = flash_attn_interface.flash_attn_func(
+                                    q,
+                                    kv_cache_keyboard["k"][:, max(0, local_end_index - max_attention_size):local_end_index].repeat(S, 1, 1, 1),
+                                    kv_cache_keyboard["v"][:, max(0, local_end_index - max_attention_size):local_end_index].repeat(S, 1, 1, 1),
+                                )
+                            else:
+                                attn = flash_attn_func(
+                                    q,
+                                    kv_cache_keyboard["k"][:, max(0, local_end_index - max_attention_size):local_end_index].repeat(S, 1, 1, 1),
+                                    kv_cache_keyboard["v"][:, max(0, local_end_index - max_attention_size):local_end_index].repeat(S, 1, 1, 1),
+                                )
+
+                            if idx_state_k is not None:
+                                idx_state_k.global_end = current_end
+                                idx_state_k.local_end = local_end_index
+                            else:
+                                kv_cache_keyboard["global_end_index"].fill_(current_end)
+                                kv_cache_keyboard["local_end_index"].fill_(local_end_index)
+                    else:
+                        attn = flash_attn_func(
+                                q, # 1, f*880, 16, 64
+                                k, # 1, f, 16, 64
+                                v, # 1, f, 16, 64
+                                causal=False,
+                            )
+                    attn = rearrange(attn, '(B S) T H D -> B (T S) (H D)', S=S)
             else:
                 if is_causal:
                     if kv_cache_keyboard is None:

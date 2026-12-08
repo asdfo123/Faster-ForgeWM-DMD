@@ -931,7 +931,6 @@ class CausalWanModel(ModelMixin, ConfigMixin, FromOriginalModelMixin, PeftAdapte
         x = torch.cat([x, cond_concat], dim=1) # B C' F H W
         # DEBUG: catch dtype mismatch
         if x.dtype != self.patch_embedding.weight.dtype:
-            import os
             if os.environ.get("RANK", "0") == "0":
                 print(f"[DEBUG dtype] x.dtype={x.dtype} cond_concat.dtype={cond_concat.dtype} "
                       f"patch_embedding.weight.dtype={self.patch_embedding.weight.dtype} "

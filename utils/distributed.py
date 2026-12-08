@@ -88,6 +88,7 @@ def fsdp_wrap(module, sharding_strategy="full", mixed_precision=False, wrap_stra
 
     sharding_strategy = {
         "full": ShardingStrategy.FULL_SHARD,
+        "shard_grad_op": ShardingStrategy.SHARD_GRAD_OP,
         "hybrid_full": ShardingStrategy.HYBRID_SHARD,
         "hybrid_zero2": ShardingStrategy._HYBRID_SHARD_ZERO2,
         "no_shard": ShardingStrategy.NO_SHARD,
@@ -100,6 +101,7 @@ def fsdp_wrap(module, sharding_strategy="full", mixed_precision=False, wrap_stra
         mixed_precision=mixed_precision_policy,
         device_id=torch.cuda.current_device(),
         limit_all_gathers=True,
+        forward_prefetch=(os.environ.get("FORGEWM_DMD_OPT_FSDP_PREFETCH", "0") == "1"),
         use_orig_params=True,
         cpu_offload=CPUOffload(offload_params=cpu_offload),
         sync_module_states=False  # Load ckpt on rank 0 and sync to other ranks

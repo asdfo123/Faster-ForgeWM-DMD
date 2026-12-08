@@ -66,9 +66,15 @@ class Trainer:
         # Save pretrained model state_dicts to CPU
         self.fake_score_state_dict_cpu = self.model.fake_score.state_dict()
 
+        _opt_z2 = (
+            os.environ.get("FORGEWM_DMD_OPT_SHARD_GRAD_OP", "0") == "1"
+            and config.sharding_strategy == "full"
+        )
+        _train_shard_strategy = "shard_grad_op" if _opt_z2 else config.sharding_strategy
+
         self.model.generator = fsdp_wrap(
             self.model.generator,
-            sharding_strategy=config.sharding_strategy,
+            sharding_strategy=_train_shard_strategy,
             mixed_precision=config.mixed_precision,
             wrap_strategy=config.generator_fsdp_wrap_strategy,
             cpu_offload=getattr(config, "generator_cpu_offload", False)
@@ -93,7 +99,7 @@ class Trainer:
 
         self.model.fake_score = fsdp_wrap(
             self.model.fake_score,
-            sharding_strategy=config.sharding_strategy,
+            sharding_strategy=_train_shard_strategy,
             mixed_precision=config.mixed_precision,
             wrap_strategy=config.fake_score_fsdp_wrap_strategy,
             cpu_offload=getattr(config, "fake_score_cpu_offload", False)
@@ -134,12 +140,17 @@ class Trainer:
         else:
             _AdamWClass = torch.optim.AdamW
 
+        _optim_kwargs = {}
+        if os.environ.get("FORGEWM_DMD_OPT_FUSED_OPTIM", "0") == "1" and _AdamWClass is torch.optim.AdamW:
+            _optim_kwargs["fused"] = True
+
         self.generator_optimizer = _AdamWClass(
             [param for param in self.model.generator.parameters()
              if param.requires_grad],
             lr=config.lr,
             betas=(config.beta1, config.beta2),
-            weight_decay=config.weight_decay
+            weight_decay=config.weight_decay,
+            **_optim_kwargs
         )
 
         self.critic_optimizer = _AdamWClass(
@@ -147,7 +158,8 @@ class Trainer:
              if param.requires_grad],
             lr=config.lr_critic if hasattr(config, "lr_critic") else config.lr,
             betas=(config.beta1_critic, config.beta2_critic),
-            weight_decay=config.weight_decay
+            weight_decay=config.weight_decay,
+            **_optim_kwargs
         )
 
         # Step 3: Initialize the dataloader.
@@ -171,11 +183,16 @@ class Trainer:
             dataset = TextDataset(config.data_path)
         sampler = torch.utils.data.distributed.DistributedSampler(
             dataset, shuffle=True, drop_last=True)
+        _dl_kwargs = {}
+        if os.environ.get("FORGEWM_DMD_OPT_FUSED_OPTIM", "0") == "1":
+            _dl_kwargs["pin_memory"] = True
+            _dl_kwargs["persistent_workers"] = True
         dataloader = torch.utils.data.DataLoader(
             dataset,
             batch_size=config.batch_size,
             sampler=sampler,
-            num_workers=8)
+            num_workers=8,
+            **_dl_kwargs)
 
         if dist.get_rank() == 0:
             print("DATASET SIZE %d" % len(dataset))

@@ -507,6 +507,181 @@ class WanVAE_(nn.Module):
         self.decoder = Decoder3d(dim, z_dim, dim_mult, num_res_blocks,
                                  attn_scales, self.temperal_upsample, dropout)
         self.clear_cache()
+        self._zero_ss_cache = {}
+        self._zero_ss_verified = False
+        self._zero_ss_disabled = False
+        self._zero_ss_hits = 0
+
+    def _run_encoder_stages(self, x_chunk, start_stage, feat_cache, feat_idx):
+        enc = self.encoder
+        h = x_chunk
+        num_ds = len(enc.downsamples)
+        if start_stage == 0:
+            idx = feat_idx[0]
+            cache_x = h[:, :, -CACHE_T:, :, :].clone()
+            if cache_x.shape[2] < 2 and feat_cache[idx] is not None:
+                cache_x = torch.cat([
+                    feat_cache[idx][:, :, -1, :, :].unsqueeze(2).to(
+                        cache_x.device), cache_x
+                ], dim=2)
+            h = enc.conv1(h, feat_cache[idx])
+            feat_cache[idx] = cache_x
+            feat_idx[0] += 1
+        ds_start = max(0, start_stage - 1)
+        for j in range(ds_start, num_ds):
+            h = enc.downsamples[j](h, feat_cache, feat_idx)
+        for layer in enc.middle:
+            if isinstance(layer, ResidualBlock):
+                h = layer(h, feat_cache, feat_idx)
+            else:
+                h = layer(h)
+        for layer in enc.head:
+            if isinstance(layer, CausalConv3d):
+                idx = feat_idx[0]
+                cache_x = h[:, :, -CACHE_T:, :, :].clone()
+                if cache_x.shape[2] < 2 and feat_cache[idx] is not None:
+                    cache_x = torch.cat([
+                        feat_cache[idx][:, :, -1, :, :].unsqueeze(2).to(
+                            cache_x.device), cache_x
+                    ], dim=2)
+                h = layer(h, feat_cache[idx])
+                feat_cache[idx] = cache_x
+                feat_idx[0] += 1
+            else:
+                h = layer(h)
+        return h
+
+    def _build_zero_steady_state(self, h_pix, w_pix, dtype, device):
+        """Precompute exact causal steady-state tensors for trailing all-zero 4-frame chunks."""
+        enc = self.encoder
+        num_ds = len(enc.downsamples)
+        num_tracked = 1 + num_ds
+        probe_chunks = 20
+
+        stage_cache_start = [0] * (num_tracked + 1)
+        slot = 1  # conv1 uses slot 0
+        stage_cache_start[1] = slot
+        for j, layer in enumerate(enc.downsamples):
+            if isinstance(layer, ResidualBlock):
+                slot += sum(1 for l in layer.residual if isinstance(l, CausalConv3d))
+            elif isinstance(layer, Resample) and layer.mode == 'downsample3d':
+                slot += 1
+            stage_cache_start[j + 2] = slot
+
+        zero_chunk4 = torch.zeros((1, 3, 4, h_pix, w_pix), dtype=dtype, device=device)
+
+        def _trace_one(frame0):
+            fc = [None] * count_conv3d(enc)
+            outs = [[] for _ in range(num_tracked)]
+            for i in range(probe_chunks):
+                idx_box = [0]
+                h = frame0 if i == 0 else zero_chunk4
+                c_idx = idx_box[0]
+                cache_x = h[:, :, -CACHE_T:, :, :].clone()
+                if cache_x.shape[2] < 2 and fc[c_idx] is not None:
+                    cache_x = torch.cat([
+                        fc[c_idx][:, :, -1, :, :].unsqueeze(2).to(cache_x.device),
+                        cache_x,
+                    ], dim=2)
+                h = enc.conv1(h, fc[c_idx])
+                fc[c_idx] = cache_x
+                idx_box[0] += 1
+                outs[0].append(h)
+                for j, layer in enumerate(enc.downsamples):
+                    h = layer(h, fc, idx_box)
+                    outs[j + 1].append(h)
+            return outs
+
+        o0 = _trace_one(torch.zeros((1, 3, 1, h_pix, w_pix), dtype=dtype, device=device))
+        o1 = _trace_one(torch.ones((1, 3, 1, h_pix, w_pix), dtype=dtype, device=device))
+
+        steady_i = []
+        for k in range(num_tracked):
+            ref_t = o0[k][-1]
+            si = probe_chunks
+            for i in range(1, probe_chunks):
+                if all(torch.equal(o0[k][m], ref_t) and torch.equal(o1[k][m], ref_t)
+                       for m in range(i, probe_chunks)):
+                    si = i
+                    break
+            steady_i.append(si)
+
+        chunk_entry = {}
+        ss_tensors = {}
+        for i in range(1, 64):
+            best_k = -1
+            for k in range(num_tracked):
+                if steady_i[k] <= i:
+                    best_k = k
+            if best_k >= 0:
+                if best_k not in ss_tensors:
+                    ss_tensors[best_k] = o0[best_k][-1].detach().clone()
+                chunk_entry[i] = (best_k + 1, stage_cache_start[best_k + 1], ss_tensors[best_k])
+
+        del o0, o1
+        return {
+            'zero_chunk4': zero_chunk4,
+            'chunk_entry': chunk_entry,
+            'steady_i': steady_i,
+        }
+
+    def encode_first_frame_padded(self, first_frame, num_pixel_frames, scale):
+        """Bitwise-equivalent fast path for encode([first_frame, zeros(num_pixel_frames-1)])."""
+        if self._zero_ss_disabled or first_frame.shape[0] != 1 or first_frame.shape[2] != 1:
+            b, c, _, h, w = first_frame.shape
+            pad = torch.zeros((b, c, num_pixel_frames - 1, h, w),
+                              dtype=first_frame.dtype, device=first_frame.device)
+            return self.encode(torch.cat([first_frame, pad], dim=2), scale)
+
+        h_pix, w_pix = first_frame.shape[-2], first_frame.shape[-1]
+        key = (h_pix, w_pix, first_frame.dtype, first_frame.device)
+        entry = self._zero_ss_cache.get(key)
+        if entry is None:
+            entry = self._build_zero_steady_state(h_pix, w_pix, first_frame.dtype, first_frame.device)
+            self._zero_ss_cache[key] = entry
+
+        self.clear_cache()
+        iter_ = 1 + (num_pixel_frames - 1) // 4
+        zero_chunk4 = entry['zero_chunk4']
+        chunk_entry = entry['chunk_entry']
+        fc = self._enc_feat_map
+        outs = []
+        for i in range(iter_):
+            if i == 0:
+                self._enc_conv_idx = [0]
+                out_i = self._run_encoder_stages(first_frame, 0, fc, self._enc_conv_idx)
+            else:
+                ce = chunk_entry.get(i)
+                if ce is not None:
+                    start_stage, cache_pos, ss_in = ce
+                    self._enc_conv_idx = [cache_pos]
+                    out_i = self._run_encoder_stages(ss_in, start_stage, fc, self._enc_conv_idx)
+                else:
+                    self._enc_conv_idx = [0]
+                    out_i = self._run_encoder_stages(zero_chunk4, 0, fc, self._enc_conv_idx)
+            outs.append(out_i)
+        out = torch.cat(outs, dim=2)
+        mu, log_var = self.conv1(out).chunk(2, dim=1)
+        if isinstance(scale[0], torch.Tensor):
+            mu = (mu - scale[0].view(1, self.z_dim, 1, 1, 1)) * scale[1].view(
+                1, self.z_dim, 1, 1, 1)
+        else:
+            mu = (mu - scale[0]) * scale[1]
+        self.clear_cache()
+
+        if not self._zero_ss_verified:
+            pad = torch.zeros((1, first_frame.shape[1], num_pixel_frames - 1, h_pix, w_pix),
+                              dtype=first_frame.dtype, device=first_frame.device)
+            ref_mu = self.encode(torch.cat([first_frame, pad], dim=2), scale)
+            if not torch.equal(mu, ref_mu):
+                logging.warning("[vae_fast] Live bitwise check failed; disabling zero steady-state cache.")
+                self._zero_ss_disabled = True
+                self._zero_ss_cache.clear()
+                return ref_mu
+            self._zero_ss_verified = True
+
+        self._zero_ss_hits += 1
+        return mu
 
     def forward(self, x):
         mu, log_var = self.encode(x)

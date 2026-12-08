@@ -400,15 +400,20 @@ class Trainer:
                 # Single-frame decode (Wan2.1 VAE is time-causal; see
                 # scripts/verify_vae_decode_equiv.py).
                 first_frame_pixels = self.model.vae.decode_to_pixel(image_latent)  # [B, 1, 3, H_pix, W_pix]
-                H_pix, W_pix = first_frame_pixels.shape[-2], first_frame_pixels.shape[-1]
                 first_frame = first_frame_pixels[:, 0:1].to(self.dtype)
-                pad_pix = torch.zeros(
-                    B, num_pixel_frames - 1, 3, H_pix, W_pix,
-                    device=self.device, dtype=self.dtype,
-                )
-                padded_pixels_BTCHW = torch.cat([first_frame, pad_pix], dim=1)
-                padded_pixels_BCTHW = padded_pixels_BTCHW.permute(0, 2, 1, 3, 4)
-                img_cond = self.model.vae.encode_to_latent(padded_pixels_BCTHW).to(self.dtype)
+                if os.environ.get("FORGEWM_DMD_OPT_VAE_FAST", "0") == "1":
+                    img_cond = self.model.vae.encode_first_frame_padded_to_latent(
+                        first_frame, num_pixel_frames
+                    ).to(self.dtype)
+                else:
+                    H_pix, W_pix = first_frame_pixels.shape[-2], first_frame_pixels.shape[-1]
+                    pad_pix = torch.zeros(
+                        B, num_pixel_frames - 1, 3, H_pix, W_pix,
+                        device=self.device, dtype=self.dtype,
+                    )
+                    padded_pixels_BTCHW = torch.cat([first_frame, pad_pix], dim=1)
+                    padded_pixels_BCTHW = padded_pixels_BTCHW.permute(0, 2, 1, 3, 4)
+                    img_cond = self.model.vae.encode_to_latent(padded_pixels_BCTHW).to(self.dtype)
                 visual_context = self.model.vae.encode_visual_context_from_pixels(first_frame_pixels)
             mask = torch.zeros(B, F, 4, H, W, device=self.device, dtype=self.dtype)
             mask[:, 0:1] = 1

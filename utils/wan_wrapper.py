@@ -56,6 +56,7 @@ class WanVAEWrapper(nn.Module):
             checkpoint_path=clip_checkpoint_path,
             tokenizer_path=clip_tokenizer_path,
         )
+        self._clip_device = None
 
     def encode_to_latent(self, pixel: torch.Tensor) -> torch.Tensor:
         device, dtype = pixel.device, pixel.dtype
@@ -67,6 +68,22 @@ class WanVAEWrapper(nn.Module):
         output = [
             self.model.encode(u.unsqueeze(0), scale).float().squeeze(0)
             for u in pixel
+        ]
+        output = torch.stack(output, dim=0)
+        output = output.permute(0, 2, 1, 3, 4)
+        return output
+
+    def encode_first_frame_padded_to_latent(self, first_frame_btchw: torch.Tensor, num_pixel_frames: int) -> torch.Tensor:
+        """Fast N0 path for encoding [first_frame, zeros(num_pixel_frames-1)]."""
+        device, dtype = first_frame_btchw.device, first_frame_btchw.dtype
+        scale = [
+            self.mean.to(device=device, dtype=dtype),
+            1.0 / self.std.to(device=device, dtype=dtype),
+        ]
+        first_frame_bcthw = first_frame_btchw.permute(0, 2, 1, 3, 4)
+        output = [
+            self.model.encode_first_frame_padded(u.unsqueeze(0), num_pixel_frames, scale).float().squeeze(0)
+            for u in first_frame_bcthw
         ]
         output = torch.stack(output, dim=0)
         output = output.permute(0, 2, 1, 3, 4)
@@ -100,7 +117,12 @@ class WanVAEWrapper(nn.Module):
 
         first_frame = pixel[:, 0].float()
         target_device = first_frame.device
-        self.clip.model.to(target_device)
+        if os.environ.get("FORGEWM_DMD_OPT_VAE_FAST", "0") == "1":
+            if self._clip_device != target_device:
+                self.clip.model.to(target_device)
+                self._clip_device = target_device
+        else:
+            self.clip.model.to(target_device)
         videos = [img[:, None, :, :] for img in first_frame]
         with torch.no_grad():
             visual_context = self.clip.visual(videos)

@@ -1,5 +1,6 @@
 # Copyright 2024-2025 The Alibaba Wan Team Authors. All rights reserved.
 import math
+import os
 import numpy as np
 import torch
 import torch.amp as amp
@@ -323,7 +324,8 @@ class WanAttentionBlock(nn.Module):
         freqs,
         context,
         mouse_cond=None,
-        keyboard_cond=None
+        keyboard_cond=None,
+        ckpt_cross_attn_ffn=False,
         # context_lens,
     ):
         r"""
@@ -365,7 +367,23 @@ class WanAttentionBlock(nn.Module):
             x = x + y * e[5]
             return x
 
-        x = cross_attn_ffn(x, context, e, mouse_cond, keyboard_cond)
+        if ckpt_cross_attn_ffn and torch.is_grad_enabled():
+            def _cross_attn_ffn_ckpt(x_, context_, e3_, e4_, e5_, mouse_cond_, keyboard_cond_):
+                dtype = context_.dtype
+                x_ = x_ + self.cross_attn(self.norm3(x_.to(dtype)), context_)
+                if self.action_model is not None:
+                    assert mouse_cond_ is not None or keyboard_cond_ is not None
+                    x_ = self.action_model(x_.to(dtype), grid_sizes[0], grid_sizes[1], grid_sizes[2], mouse_cond_, keyboard_cond_)
+                y_ = self.ffn(self.norm2(x_) * (1 + e4_) + e3_)
+                x_ = x_ + y_ * e5_
+                return x_
+            x = torch.utils.checkpoint.checkpoint(
+                _cross_attn_ffn_ckpt,
+                x, context, e[3], e[4], e[5], mouse_cond, keyboard_cond,
+                use_reentrant=False,
+            )
+        else:
+            x = cross_attn_ffn(x, context, e, mouse_cond, keyboard_cond)
         return x
 
 
@@ -679,15 +697,28 @@ class WanModel(ModelMixin, ConfigMixin, FromOriginalModelMixin, PeftAdapterMixin
                 return module(*inputs, **kwargs)
             return custom_forward
 
-        for ii, block in enumerate(self.blocks):
-            if torch.is_grad_enabled() and self.gradient_checkpointing:
-                x = torch.utils.checkpoint.checkpoint(
-                    create_custom_forward(block),
-                    x, **kwargs,
-                    use_reentrant=False,
-                )
-            else:
-                x = block(x, **kwargs)
+        opt_grad_ckpt = os.environ.get("FORGEWM_DMD_OPT_GRAD_CKPT", "0") == "1"
+        if opt_grad_ckpt and torch.is_grad_enabled() and self.gradient_checkpointing:
+            # Save the last `full_save_blocks` completely (so backward frees them before
+            # recomputing earlier blocks) and on earlier blocks keep expensive self-attention
+            # un-checkpointed while checkpointing only cross_attn + action_model + ffn.
+            full_save_blocks = int(os.environ.get("FORGEWM_DMD_OPT_FAKE_FULL_SAVE_BLOCKS", "14"))
+            ckpt_cutoff = max(0, len(self.blocks) - full_save_blocks)
+            for ii, block in enumerate(self.blocks):
+                if ii < ckpt_cutoff:
+                    x = block(x, **kwargs, ckpt_cross_attn_ffn=True)
+                else:
+                    x = block(x, **kwargs)
+        else:
+            for ii, block in enumerate(self.blocks):
+                if torch.is_grad_enabled() and self.gradient_checkpointing:
+                    x = torch.utils.checkpoint.checkpoint(
+                        create_custom_forward(block),
+                        x, **kwargs,
+                        use_reentrant=False,
+                    )
+                else:
+                    x = block(x, **kwargs)
 
 
         # head

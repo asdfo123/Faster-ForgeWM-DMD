@@ -1,0 +1,200 @@
+{
+  "task": "forgewm_stage3_dmd",
+  "reference_commit": "a922c6b42d2e1dcfdc367a27a07c0148cb8ed6d8",
+  "evaluator_sha256": "72d1a62febb755d8ba531434220ef59e95a3617c8fbe8666c3d112bf4ac3e2b9",
+  "inputs": {
+    "bench/cfg/numerics.yaml": {
+      "kind": "sha256",
+      "value": "0b034a0613a735a95d35eaa4f3e7fc6015c9ea8c5498cbecd0366f3c45fec2ea"
+    },
+    "bench/cfg/timing.yaml": {
+      "kind": "sha256",
+      "value": "0b034a0613a735a95d35eaa4f3e7fc6015c9ea8c5498cbecd0366f3c45fec2ea"
+    },
+    "bench/cases.json": {
+      "kind": "sha256",
+      "value": "03105aef08d9d242e24265d66a9e2ae87506c28bed929208bbed83aeb9911990"
+    },
+    "bench/traj/spec.json": {
+      "kind": "sha256",
+      "value": "d1561a01e700687ee067dd1f2fc0a6acdf79c33638596df8ea569138a6ca5a22"
+    },
+    "${FORGE_STAGE0_CKPT}": {
+      "kind": "stat",
+      "value": "7298201358:1780121864140977249"
+    },
+    "${FORGE_STAGE2_CKPT}": {
+      "kind": "stat",
+      "value": "7298077134:1786519151975027698"
+    },
+    "${FORGE_ASSETS}/Matrix-Game-2.0/Wan2.1_VAE.pth": {
+      "kind": "stat",
+      "value": "507609880:1793983429815195878"
+    },
+    "${FORGE_ASSETS}/Matrix-Game-2.0/base_distilled_model/base_distill.safetensors": {
+      "kind": "stat",
+      "value": "6477092432:1793984502115501830"
+    },
+    "${FORGE_ASSETS}/Matrix-Game-2.0/base_distilled_model/config.json": {
+      "kind": "sha256",
+      "value": "ddafc63ac5bdb6bded431e06ffd2af7e17ccb1714f4f578a911853ec355f8312"
+    },
+    "${FORGE_ASSETS}/Matrix-Game-2.0/base_model/base_config.json": {
+      "kind": "sha256",
+      "value": "4d2222a0731041d1f77ff788b44d0fa137a923b96761982be3503accbb9846f7"
+    },
+    "${FORGE_ASSETS}/Matrix-Game-2.0/base_model/diffusion_pytorch_model.safetensors": {
+      "kind": "stat",
+      "value": "3648977888:1793983802512340145"
+    },
+    "${FORGE_ASSETS}/Matrix-Game-2.0/model_index.json": {
+      "kind": "sha256",
+      "value": "d4607d01e617cdda78c8fc56df7c2fcbe1c9a23a134aca22b30ae6f540e6155b"
+    },
+    "${FORGE_ASSETS}/Matrix-Game-2.0/models_clip_open-clip-xlm-roberta-large-vit-huge-14.pth": {
+      "kind": "stat",
+      "value": "4772359047:1793984389058447441"
+    },
+    "${FORGE_ASSETS}/Matrix-Game-2.0/xlm-roberta-large/sentencepiece.bpe.model": {
+      "kind": "sha256",
+      "value": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865"
+    },
+    "${FORGE_ASSETS}/Matrix-Game-2.0/xlm-roberta-large/special_tokens_map.json": {
+      "kind": "sha256",
+      "value": "06e405a36dfe4b9604f484f6a1e619af1a7f7d09e34a8555eb0b77b66318067f"
+    },
+    "${FORGE_ASSETS}/Matrix-Game-2.0/xlm-roberta-large/tokenizer.json": {
+      "kind": "sha256",
+      "value": "62c24cdc13d4c9952d63718d6c9fa4c287974249e16b7ade6d5a85e7bbb75626"
+    },
+    "${FORGE_ASSETS}/Matrix-Game-2.0/xlm-roberta-large/tokenizer_config.json": {
+      "kind": "sha256",
+      "value": "efb5c0d09722e5fe59a462cd2a9976ee216d55b037597d997cd3fe833216da15"
+    },
+    "${FORGE_DATA}/logs/shard00.log": {
+      "kind": "sha256",
+      "value": "12d91a49d6882e63aa58a24308bf27ed4b67c5caa63f03c6b89280ebca7a42d0"
+    },
+    "${FORGE_DATA}/logs/shard01.log": {
+      "kind": "sha256",
+      "value": "31bc61f4b993ab997f2048fd4c69883784da8cabecaf6b9c9735c4f5d85c1460"
+    },
+    "${FORGE_DATA}/logs/shard02.log": {
+      "kind": "sha256",
+      "value": "d7e40e6053992d712364ab94ce41d1819a01c9d6fa327b1782763ce2a84eb46d"
+    },
+    "${FORGE_DATA}/logs/shard03.log": {
+      "kind": "sha256",
+      "value": "40a79fe8e1ffa8842e711dd1aaefd2ada4f2aed1ab1b563e80c4fe8872dda175"
+    },
+    "${FORGE_DATA}/logs/shard04.log": {
+      "kind": "sha256",
+      "value": "b8c4ae27235558612fa8bd61dad69bcce2b327eb911cee5f1ca340eda3068c96"
+    },
+    "${FORGE_DATA}/logs/shard05.log": {
+      "kind": "sha256",
+      "value": "2d3a094e3197e95fd7fd63aa299dc6f6a4d35ead766019a9ea3774d585b67da2"
+    },
+    "${FORGE_DATA}/logs/shard06.log": {
+      "kind": "sha256",
+      "value": "859643b2c30ff7953fbd60dffd3aa4fd9a880b5eb193d0b4d9d091e33b2abc45"
+    },
+    "${FORGE_DATA}/logs/shard07.log": {
+      "kind": "sha256",
+      "value": "032afb9510f33e93b97f7bb6ac7fc7c8be83bcccbca17867d6cb6bf6d8d1d0f7"
+    },
+    "${FORGE_DATA}/logs/shard08.log": {
+      "kind": "sha256",
+      "value": "a833ca2d2e7879f17ed2f43d6c27ba6975ee646814909360707b7405b72633e5"
+    },
+    "${FORGE_DATA}/logs/shard09.log": {
+      "kind": "sha256",
+      "value": "f1f645d9314bf882d257838ef334c1b434dcd48fcb4e73bacdf2e61091623c5d"
+    },
+    "${FORGE_DATA}/orchestrator.log": {
+      "kind": "sha256",
+      "value": "69e17e7e9fb0753cf77c34027ec3482545cb967e7caa72140c824feaa2989762"
+    },
+    "${FORGE_DATA}/shard00/.done": {
+      "kind": "sha256",
+      "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "${FORGE_DATA}/shard00/data.mdb": {
+      "kind": "stat",
+      "value": "9482936320:1777313130905295179"
+    },
+    "${FORGE_DATA}/shard01/.done": {
+      "kind": "sha256",
+      "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "${FORGE_DATA}/shard01/data.mdb": {
+      "kind": "stat",
+      "value": "9482936320:1777313122738237051"
+    },
+    "${FORGE_DATA}/shard02/.done": {
+      "kind": "sha256",
+      "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "${FORGE_DATA}/shard02/data.mdb": {
+      "kind": "stat",
+      "value": "9482936320:1777313129227056621"
+    },
+    "${FORGE_DATA}/shard03/.done": {
+      "kind": "sha256",
+      "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "${FORGE_DATA}/shard03/data.mdb": {
+      "kind": "stat",
+      "value": "9482936320:1777313132853864088"
+    },
+    "${FORGE_DATA}/shard04/.done": {
+      "kind": "sha256",
+      "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "${FORGE_DATA}/shard04/data.mdb": {
+      "kind": "stat",
+      "value": "9482936320:1777323676264670915"
+    },
+    "${FORGE_DATA}/shard05/.done": {
+      "kind": "sha256",
+      "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "${FORGE_DATA}/shard05/data.mdb": {
+      "kind": "stat",
+      "value": "9482936320:1777323674165667128"
+    },
+    "${FORGE_DATA}/shard06/.done": {
+      "kind": "sha256",
+      "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "${FORGE_DATA}/shard06/data.mdb": {
+      "kind": "stat",
+      "value": "9482936320:1777323666871009639"
+    },
+    "${FORGE_DATA}/shard07/.done": {
+      "kind": "sha256",
+      "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "${FORGE_DATA}/shard07/data.mdb": {
+      "kind": "stat",
+      "value": "9482936320:1777323684858427710"
+    },
+    "${FORGE_DATA}/shard08/.done": {
+      "kind": "sha256",
+      "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "${FORGE_DATA}/shard08/data.mdb": {
+      "kind": "stat",
+      "value": "9482936320:1777333948832930077"
+    },
+    "${FORGE_DATA}/shard09/.done": {
+      "kind": "sha256",
+      "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "${FORGE_DATA}/shard09/data.mdb": {
+      "kind": "stat",
+      "value": "9625161728:1777334110146982737"
+    }
+  },
+  "frozen_at": "2026-12-08T18:38:59"
+}

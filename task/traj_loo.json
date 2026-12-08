@@ -1,0 +1,306 @@
+{
+ "schema": "numerics-trajectory-loo@1",
+ "sigma_k": 3.0,
+ "reference_seeds": [
+  1001,
+  1002,
+  1003,
+  1004,
+  1005,
+  1006
+ ],
+ "gate_seed": 1001,
+ "sigma": {
+  "gen_param_disp_step0": {
+   "frozen": 0.0018222683161341657,
+   "without seed 1001": 0.0018790361260438155,
+   "without seed 1002": 0.0018819046193376647,
+   "without seed 1003": 0.0020049478118148822,
+   "without seed 1004": 0.0018934678997402012,
+   "without seed 1005": 0.0019613061297036006,
+   "without seed 1006": 0.0011831614373346208
+  },
+  "critic_param_disp_step0": {
+   "frozen": 0.0003053959344582587,
+   "without seed 1001": 0.00021038284084331848,
+   "without seed 1002": 0.00030336907781616915,
+   "without seed 1003": 0.00029953092477147777,
+   "without seed 1004": 0.00032102655727709055,
+   "without seed 1005": 0.00034107907265307083,
+   "without seed 1006": 0.0003379268625486048
+  },
+  "generator_loss": {
+   "frozen": 0.06778514420600254,
+   "without seed 1001": 0.07457952310769538,
+   "without seed 1002": 0.0628066712857466,
+   "without seed 1003": 0.0729949520117735,
+   "without seed 1004": 0.07491755314042624,
+   "without seed 1005": 0.04632979421006713,
+   "without seed 1006": 0.07053239543576685
+  },
+  "generator_grad_norm": {
+   "frozen": 0.8293467191675142,
+   "without seed 1001": 0.755898908853424,
+   "without seed 1002": 0.8598603866114781,
+   "without seed 1003": 0.6952259770089373,
+   "without seed 1004": 0.8861977001625887,
+   "without seed 1005": 0.8410800131684066,
+   "without seed 1006": 0.9165433580912694
+  },
+  "dmdtrain_gradient_norm": {
+   "frozen": 0.03083529754322072,
+   "without seed 1001": 0.026682747894351096,
+   "without seed 1002": 0.0341358460889032,
+   "without seed 1003": 0.03394387122491402,
+   "without seed 1004": 0.03357488766508088,
+   "without seed 1005": 0.026286411360490782,
+   "without seed 1006": 0.029278550619961558
+  },
+  "critic_loss": {
+   "frozen": 0.007800507546281867,
+   "without seed 1001": 0.008362453115899683,
+   "without seed 1002": 0.008600097095865032,
+   "without seed 1003": 0.007610800754193708,
+   "without seed 1004": 0.00757517807800896,
+   "without seed 1005": 0.007407676667714068,
+   "without seed 1006": 0.0071424037310066114
+  },
+  "critic_grad_norm": {
+   "frozen": 0.15450361009890154,
+   "without seed 1001": 0.1657996270616794,
+   "without seed 1002": 0.16521060149663933,
+   "without seed 1003": 0.12319610799486362,
+   "without seed 1004": 0.15790297764879402,
+   "without seed 1005": 0.15199943301275864,
+   "without seed 1006": 0.15883851865731202
+  },
+  "gen_param_disp_l2": {
+   "frozen": 0.034290658459164985,
+   "without seed 1001": 0.03181647790307479,
+   "without seed 1002": 0.03170525848609341,
+   "without seed 1003": 0.034355029153093256,
+   "without seed 1004": 0.0367280732113574,
+   "without seed 1005": 0.03420369141779028,
+   "without seed 1006": 0.03658513314202422
+  },
+  "critic_param_disp_l2": {
+   "frozen": 0.004570771853492691,
+   "without seed 1001": 0.004973938576911199,
+   "without seed 1002": 0.004067102662799192,
+   "without seed 1003": 0.005003359233531478,
+   "without seed 1004": 0.00492495643465034,
+   "without seed 1005": 0.005108053523954537,
+   "without seed 1006": 0.002947767405495136
+  }
+ },
+ "runs": [
+  {
+   "kind": "variant",
+   "root": "formulation/acceptance/traj_var_fused_adam",
+   "expected": "equivalent",
+   "seeds": [
+    1001
+   ],
+   "unpaired_seeds": [],
+   "judgments": [
+    {
+     "seed": 1001,
+     "sigma": "frozen",
+     "verdict": "equivalent",
+     "ok": true,
+     "worst_endpoint": "generator_grad_norm",
+     "worst_in_sigma": 0.4106921447227039
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1001",
+     "verdict": "equivalent",
+     "ok": true,
+     "worst_endpoint": "generator_grad_norm",
+     "worst_in_sigma": 0.45059753205661945
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1002",
+     "verdict": "equivalent",
+     "ok": true,
+     "worst_endpoint": "generator_grad_norm",
+     "worst_in_sigma": 0.39611800719870227
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1003",
+     "verdict": "equivalent",
+     "ok": true,
+     "worst_endpoint": "generator_grad_norm",
+     "worst_in_sigma": 0.4899215421711232
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1004",
+     "verdict": "equivalent",
+     "ok": true,
+     "worst_endpoint": "generator_grad_norm",
+     "worst_in_sigma": 0.38434559551571185
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1005",
+     "verdict": "equivalent",
+     "ok": true,
+     "worst_endpoint": "generator_grad_norm",
+     "worst_in_sigma": 0.4049628780626439
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1006",
+     "verdict": "equivalent",
+     "ok": true,
+     "worst_endpoint": "critic_param_disp_l2",
+     "worst_in_sigma": 0.5306925410344935
+    }
+   ],
+   "ok": true
+  },
+  {
+   "kind": "control",
+   "root": "formulation/acceptance/traj_ctrl_lr110",
+   "expected": "different",
+   "seeds": [
+    1001
+   ],
+   "unpaired_seeds": [],
+   "judgments": [
+    {
+     "seed": 1001,
+     "sigma": "frozen",
+     "verdict": "different",
+     "ok": true,
+     "worst_endpoint": "critic_param_disp_step0",
+     "worst_in_sigma": 4.917912188758938
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1001",
+     "verdict": "different",
+     "ok": true,
+     "worst_endpoint": "critic_param_disp_step0",
+     "worst_in_sigma": 7.138939575344151
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1002",
+     "verdict": "different",
+     "ok": true,
+     "worst_endpoint": "critic_param_disp_step0",
+     "worst_in_sigma": 4.950769535515417
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1003",
+     "verdict": "different",
+     "ok": true,
+     "worst_endpoint": "critic_param_disp_step0",
+     "worst_in_sigma": 5.014208097596447
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1004",
+     "verdict": "different",
+     "ok": true,
+     "worst_endpoint": "critic_param_disp_step0",
+     "worst_in_sigma": 4.678461499287545
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1005",
+     "verdict": "different",
+     "ok": true,
+     "worst_endpoint": "critic_param_disp_step0",
+     "worst_in_sigma": 4.403408209091054
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1006",
+     "verdict": "different",
+     "ok": true,
+     "worst_endpoint": "gen_param_disp_step0",
+     "worst_in_sigma": 6.3220665037001
+    }
+   ],
+   "ok": true
+  },
+  {
+   "kind": "control",
+   "root": "formulation/acceptance/traj_ctrl_no_cfg",
+   "expected": "different",
+   "seeds": [
+    1001
+   ],
+   "unpaired_seeds": [],
+   "judgments": [
+    {
+     "seed": 1001,
+     "sigma": "frozen",
+     "verdict": "different",
+     "ok": true,
+     "worst_endpoint": "gen_param_disp_step0",
+     "worst_in_sigma": 41.048400214108334
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1001",
+     "verdict": "different",
+     "ok": true,
+     "worst_endpoint": "gen_param_disp_step0",
+     "worst_in_sigma": 39.80828154467335
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1002",
+     "verdict": "different",
+     "ok": true,
+     "worst_endpoint": "gen_param_disp_step0",
+     "worst_in_sigma": 39.74760376776734
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1003",
+     "verdict": "different",
+     "ok": true,
+     "worst_endpoint": "gen_param_disp_step0",
+     "worst_in_sigma": 37.308302339527906
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1004",
+     "verdict": "different",
+     "ok": true,
+     "worst_endpoint": "gen_param_disp_step0",
+     "worst_in_sigma": 39.504867839812775
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1005",
+     "verdict": "different",
+     "ok": true,
+     "worst_endpoint": "gen_param_disp_step0",
+     "worst_in_sigma": 38.138461918471
+    },
+    {
+     "seed": 1001,
+     "sigma": "without seed 1006",
+     "verdict": "different",
+     "ok": true,
+     "worst_endpoint": "gen_param_disp_step0",
+     "worst_in_sigma": 63.221464778867116
+    }
+   ],
+   "ok": true
+  }
+ ],
+ "variant_rejections": "0 of 7 judgments",
+ "control_passes": "0 of 14 judgments",
+ "problems": [],
+ "ok": true
+}

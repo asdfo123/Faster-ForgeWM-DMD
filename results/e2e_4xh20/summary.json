@@ -1,0 +1,69 @@
+{
+  "steps_ref": 25,
+  "steps_opt": 25,
+  "ref_wall_s": 638.92,
+  "opt_wall_s": 419.71,
+  "wall_speedup": 1.5223,
+  "ref_steady_s_per_iter": 17.9657,
+  "opt_steady_s_per_iter": 8.7406,
+  "steady_speedup": 2.0554,
+  "curves": {
+    "generator_loss": {
+      "count": 5,
+      "pearson_r": 0.999058,
+      "mean_abs_diff": 0.01246,
+      "max_abs_diff": 0.029,
+      "ref_first": 0.0862,
+      "opt_first": 0.0868,
+      "ref_last": 0.6992,
+      "opt_last": 0.6745
+    },
+    "generator_grad_norm": {
+      "count": 5,
+      "pearson_r": 0.961368,
+      "mean_abs_diff": 0.0557,
+      "max_abs_diff": 0.141,
+      "ref_first": 0.4026,
+      "opt_first": 0.3811,
+      "ref_last": 0.3465,
+      "opt_last": 0.4004
+    },
+    "dmdtrain_gradient_norm": {
+      "count": 5,
+      "pearson_r": 0.998863,
+      "mean_abs_diff": 0.00858,
+      "max_abs_diff": 0.0188,
+      "ref_first": 0.3138,
+      "opt_first": 0.3149,
+      "ref_last": 0.7349,
+      "opt_last": 0.7455
+    },
+    "critic_loss": {
+      "count": 25,
+      "pearson_r": 0.994867,
+      "mean_abs_diff": 0.002672,
+      "max_abs_diff": 0.0119,
+      "ref_first": 0.0516,
+      "opt_first": 0.047,
+      "ref_last": 0.0247,
+      "opt_last": 0.0246
+    },
+    "critic_grad_norm": {
+      "count": 25,
+      "pearson_r": 0.989125,
+      "mean_abs_diff": 0.06144,
+      "max_abs_diff": 0.1898,
+      "ref_first": 0.6053,
+      "opt_first": 0.5161,
+      "ref_last": 0.772,
+      "opt_last": 0.7091
+    }
+  },
+  "checkpoint_parity": {
+    "strict_reload": "PASS",
+    "tensors_matched": 1114,
+    "non_finite_tensors": 0,
+    "rel_l2": 0.000133,
+    "global_update_cosine": 0.590743
+  }
+}

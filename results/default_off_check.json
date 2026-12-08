@@ -1,0 +1,57 @@
+{
+  "task": "ForgeWM Stage-3 4-Step DMD Distillation (a922c6b, configs/stage3_dmd.yaml, 4xH20)",
+  "final": false,
+  "quick": false,
+  "n1_only": false,
+  "skip_timing": true,
+  "evaluator_sha256": "72d1a62febb755d8ba531434220ef59e95a3617c8fbe8666c3d112bf4ac3e2b9",
+  "source_digest": "534d1a9a6e4931152b8d9d38a50c2d7d284d385160cace46845b207b0e0341a5",
+  "candidate_environment": {},
+  "started": "2026-12-08T23:16:01",
+  "status": "PASS",
+  "gate0": {
+    "ok": true,
+    "problems": []
+  },
+  "correctness": {
+    "gate2": {
+      "status": "PASS",
+      "measured_tier": "N0",
+      "report": "runs/default_off_check/numerics/compare.json",
+      "errors": 0,
+      "exact_failures": [],
+      "dtype_changes": [],
+      "bitwise": true,
+      "summary": {
+        "thresholds_sha256": "a7459ed5c2190f55e56540a16d8997dff52539599c4aaacd588334dfca2fe631",
+        "errors": 0,
+        "exact_failures": 0,
+        "violations": 0,
+        "arbitration": 0,
+        "unresolved": 0,
+        "excluded": 0,
+        "dtype_changes": 0,
+        "precision_mode_changes": 0,
+        "checked": 35834,
+        "bitwise_identical": 35834,
+        "closest": 0,
+        "traced_only_cases": 0,
+        "bitwise_trusted": true
+      }
+    }
+  },
+  "tier": "N0",
+  "inputs_after": {
+    "when": "after",
+    "ok": true,
+    "mismatches": {},
+    "checked": 48,
+    "seconds": 0.1
+  },
+  "cost": {
+    "gpu_hours": 0.263,
+    "gpu_runs": 1,
+    "method": "GPU lock hold time x 4 cards (startup, warmup and failed runs included)"
+  },
+  "finished": "2026-12-08T23:20:05"
+}

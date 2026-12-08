@@ -1,0 +1,53 @@
+{
+  "case": {
+    "steps": 20
+  },
+  "note": "20-step paired deterministic Stage-3 DMD trajectory on 4xH20 (4 full 5:1 DMD cycles: 4 generator+critic updates at steps 0,5,10,15 and 20 critic updates at steps 0..19) from the published Stage-2 generator and Stage-0 teacher checkpoints. last_gen/<key> repeats the most recent generator update's scalar on critic-only steps so the [10,20] window averages the last 2 generator updates.",
+  "endpoints": [
+    {
+      "name": "gen_param_disp_step0",
+      "loss": "gen_param_disp_l2",
+      "steps": [0, 1]
+    },
+    {
+      "name": "critic_param_disp_step0",
+      "loss": "critic_param_disp_l2",
+      "steps": [0, 1]
+    },
+    {
+      "name": "generator_loss",
+      "loss": "last_gen/generator_loss",
+      "steps": [10, 20]
+    },
+    {
+      "name": "generator_grad_norm",
+      "loss": "last_gen/generator_grad_norm",
+      "steps": [10, 20]
+    },
+    {
+      "name": "dmdtrain_gradient_norm",
+      "loss": "last_gen/dmdtrain_gradient_norm",
+      "steps": [10, 20]
+    },
+    {
+      "name": "critic_loss",
+      "loss": "critic_loss",
+      "steps": [10, 20]
+    },
+    {
+      "name": "critic_grad_norm",
+      "loss": "critic_grad_norm",
+      "steps": [10, 20]
+    },
+    {
+      "name": "gen_param_disp_l2",
+      "loss": "gen_param_disp_l2",
+      "steps": [15, 20]
+    },
+    {
+      "name": "critic_param_disp_l2",
+      "loss": "critic_param_disp_l2",
+      "steps": [15, 20]
+    }
+  ]
+}

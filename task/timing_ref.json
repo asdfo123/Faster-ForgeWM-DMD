@@ -1,0 +1,149 @@
+{
+  "task": "ForgeWM Stage-3 4-Step DMD Distillation (a922c6b, configs/stage3_dmd.yaml, 4xH20)",
+  "reference_commit": "a922c6b42d2e1dcfdc367a27a07c0148cb8ed6d8",
+  "world_size": 4,
+  "runs_s_per_iteration": [
+    16.7876,
+    16.6811,
+    16.6492
+  ],
+  "s_per_iteration": 16.706,
+  "spread": 0.0083,
+  "window_ratio": 1.0643,
+  "exit_flags_digest": "f76c7d2b454993a83ae1c44e",
+  "rollouts_seen": 30,
+  "peak_memory_allocated_gib": 59.54,
+  "peak_memory_reserved_gib": 69.07,
+  "recorded": "2026-12-08T18:38:59",
+  "runs": [
+    {
+      "status": "ok",
+      "problems": [],
+      "window_s": [
+        173.349,
+        162.403
+      ],
+      "total_s": 335.752,
+      "iterations_timed": 20,
+      "s_per_iteration": 16.7876,
+      "rollouts_seen": 30,
+      "exit_flags_digest": "f76c7d2b454993a83ae1c44e",
+      "peak_memory_allocated_gib": 59.53,
+      "peak_memory_reserved_gib": 68.97,
+      "startup_to_first_iteration_s": 197.6,
+      "math_flags_at_end": {
+        "matmul.allow_tf32": true,
+        "cudnn.allow_tf32": true
+      },
+      "run_status": "ok",
+      "wall_s": 595.9,
+      "log": "formulation/acceptance/baseline/run_0/timing_ref_0.log",
+      "gpus": [
+        [
+          0,
+          "GPU-d8a1dabb-8b6a-f197-280c-3b4d660454fd"
+        ],
+        [
+          1,
+          "GPU-edc897bd-9ef8-0dc7-c155-58fb7b92e302"
+        ],
+        [
+          2,
+          "GPU-82c50c16-d915-6604-4f64-0d58873c12ff"
+        ],
+        [
+          3,
+          "GPU-6daf6de7-d7ba-51e4-ac04-25151cfb5d37"
+        ]
+      ],
+      "window_ratio": 1.0674,
+      "window_spread": 0.0652
+    },
+    {
+      "status": "ok",
+      "problems": [],
+      "window_s": [
+        171.948,
+        161.673
+      ],
+      "total_s": 333.621,
+      "iterations_timed": 20,
+      "s_per_iteration": 16.6811,
+      "rollouts_seen": 30,
+      "exit_flags_digest": "f76c7d2b454993a83ae1c44e",
+      "peak_memory_allocated_gib": 59.54,
+      "peak_memory_reserved_gib": 68.95,
+      "startup_to_first_iteration_s": 197.3,
+      "math_flags_at_end": {
+        "matmul.allow_tf32": true,
+        "cudnn.allow_tf32": true
+      },
+      "run_status": "ok",
+      "wall_s": 595.2,
+      "log": "formulation/acceptance/baseline/run_1/timing_ref_1.log",
+      "gpus": [
+        [
+          0,
+          "GPU-d8a1dabb-8b6a-f197-280c-3b4d660454fd"
+        ],
+        [
+          1,
+          "GPU-edc897bd-9ef8-0dc7-c155-58fb7b92e302"
+        ],
+        [
+          2,
+          "GPU-82c50c16-d915-6604-4f64-0d58873c12ff"
+        ],
+        [
+          3,
+          "GPU-6daf6de7-d7ba-51e4-ac04-25151cfb5d37"
+        ]
+      ],
+      "window_ratio": 1.0636,
+      "window_spread": 0.0616
+    },
+    {
+      "status": "ok",
+      "problems": [],
+      "window_s": [
+        171.489,
+        161.494
+      ],
+      "total_s": 332.983,
+      "iterations_timed": 20,
+      "s_per_iteration": 16.6492,
+      "rollouts_seen": 30,
+      "exit_flags_digest": "f76c7d2b454993a83ae1c44e",
+      "peak_memory_allocated_gib": 59.53,
+      "peak_memory_reserved_gib": 69.07,
+      "startup_to_first_iteration_s": 201.7,
+      "math_flags_at_end": {
+        "matmul.allow_tf32": true,
+        "cudnn.allow_tf32": true
+      },
+      "run_status": "ok",
+      "wall_s": 596.2,
+      "log": "formulation/acceptance/baseline/run_2/timing_ref_2.log",
+      "gpus": [
+        [
+          0,
+          "GPU-d8a1dabb-8b6a-f197-280c-3b4d660454fd"
+        ],
+        [
+          1,
+          "GPU-edc897bd-9ef8-0dc7-c155-58fb7b92e302"
+        ],
+        [
+          2,
+          "GPU-82c50c16-d915-6604-4f64-0d58873c12ff"
+        ],
+        [
+          3,
+          "GPU-6daf6de7-d7ba-51e4-ac04-25151cfb5d37"
+        ]
+      ],
+      "window_ratio": 1.0619,
+      "window_spread": 0.06
+    }
+  ]
+}

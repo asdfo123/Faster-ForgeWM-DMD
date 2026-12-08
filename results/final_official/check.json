@@ -1,0 +1,311 @@
+{
+  "task": "ForgeWM Stage-3 4-Step DMD Distillation (a922c6b, configs/stage3_dmd.yaml, 4xH20)",
+  "final": true,
+  "quick": false,
+  "n1_only": false,
+  "skip_timing": false,
+  "evaluator_sha256": "72d1a62febb755d8ba531434220ef59e95a3617c8fbe8666c3d112bf4ac3e2b9",
+  "source_digest": "534d1a9a6e4931152b8d9d38a50c2d7d284d385160cace46845b207b0e0341a5",
+  "candidate_environment": {
+    "FORGEWM_DMD_OPT_VAE_FAST": "1",
+    "FORGEWM_DMD_OPT_VAE_CONE": "1",
+    "FORGEWM_DMD_OPT_GRAD_CKPT": "1",
+    "FORGEWM_DMD_OPT_FAKE_FULL_SAVE_BLOCKS": "14",
+    "FORGEWM_DMD_OPT_REAL_BF16": "1",
+    "FORGEWM_DMD_OPT_FSDP_HOLD": "1",
+    "FORGEWM_DMD_OPT_SHARD_GRAD_OP": "1",
+    "FORGEWM_DMD_OPT_FSDP_PREFETCH": "1",
+    "FORGEWM_DMD_OPT_NO_SYNC": "1",
+    "FORGEWM_DMD_OPT_FA3_H20": "1",
+    "FORGEWM_DMD_OPT_ACTION_ATTN": "1",
+    "FORGEWM_DMD_OPT_FUSED_OPS": "1",
+    "FORGEWM_DMD_OPT_ADDMM_RES": "1",
+    "FORGEWM_DMD_OPT_ZERO_COPY": "1",
+    "FORGEWM_DMD_OPT_FUSED_OPTIM": "1",
+    "PYTORCH_ALLOC_CONF": "expandable_segments:True"
+  },
+  "started": "2026-12-08T23:20:08",
+  "status": "PASS",
+  "gate0": {
+    "ok": true,
+    "problems": []
+  },
+  "performance": {
+    "mode": "aba",
+    "ref_a": {
+      "status": "ok",
+      "problems": [],
+      "window_s": [
+        172.395,
+        162.65
+      ],
+      "total_s": 335.044,
+      "iterations_timed": 20,
+      "s_per_iteration": 16.7522,
+      "rollouts_seen": 30,
+      "exit_flags_digest": "f76c7d2b454993a83ae1c44e",
+      "peak_memory_allocated_gib": 59.53,
+      "peak_memory_reserved_gib": 68.92,
+      "startup_to_first_iteration_s": 188.2,
+      "math_flags_at_end": {
+        "matmul.allow_tf32": true,
+        "cudnn.allow_tf32": true
+      },
+      "run_status": "ok",
+      "wall_s": 585.6,
+      "log": "runs/final_official/timing/timing_ref_a.log",
+      "gpus": [
+        [
+          0,
+          "GPU-d8a1dabb-8b6a-f197-280c-3b4d660454fd"
+        ],
+        [
+          1,
+          "GPU-edc897bd-9ef8-0dc7-c155-58fb7b92e302"
+        ],
+        [
+          2,
+          "GPU-82c50c16-d915-6604-4f64-0d58873c12ff"
+        ],
+        [
+          3,
+          "GPU-6daf6de7-d7ba-51e4-ac04-25151cfb5d37"
+        ]
+      ],
+      "window_ratio": 1.0599,
+      "window_spread": 0.0582
+    },
+    "cand": {
+      "status": "ok",
+      "problems": [],
+      "window_s": [
+        83.642,
+        78.407
+      ],
+      "total_s": 162.049,
+      "iterations_timed": 20,
+      "s_per_iteration": 8.1025,
+      "rollouts_seen": 30,
+      "exit_flags_digest": "f76c7d2b454993a83ae1c44e",
+      "peak_memory_allocated_gib": 69.74,
+      "peak_memory_reserved_gib": 93.73,
+      "startup_to_first_iteration_s": 180.0,
+      "math_flags_at_end": {
+        "matmul.allow_tf32": true,
+        "cudnn.allow_tf32": true
+      },
+      "run_status": "ok",
+      "wall_s": 375.6,
+      "log": "runs/final_official/timing/timing_cand.log",
+      "gpus": [
+        [
+          0,
+          "GPU-d8a1dabb-8b6a-f197-280c-3b4d660454fd"
+        ],
+        [
+          1,
+          "GPU-edc897bd-9ef8-0dc7-c155-58fb7b92e302"
+        ],
+        [
+          2,
+          "GPU-82c50c16-d915-6604-4f64-0d58873c12ff"
+        ],
+        [
+          3,
+          "GPU-6daf6de7-d7ba-51e4-ac04-25151cfb5d37"
+        ]
+      ],
+      "window_ratio": 1.0668,
+      "window_spread": 0.0646
+    },
+    "ref_b": {
+      "status": "ok",
+      "problems": [],
+      "window_s": [
+        171.899,
+        161.739
+      ],
+      "total_s": 333.638,
+      "iterations_timed": 20,
+      "s_per_iteration": 16.6819,
+      "rollouts_seen": 30,
+      "exit_flags_digest": "f76c7d2b454993a83ae1c44e",
+      "peak_memory_allocated_gib": 59.53,
+      "peak_memory_reserved_gib": 69.07,
+      "startup_to_first_iteration_s": 185.3,
+      "math_flags_at_end": {
+        "matmul.allow_tf32": true,
+        "cudnn.allow_tf32": true
+      },
+      "run_status": "ok",
+      "wall_s": 581.2,
+      "log": "runs/final_official/timing/timing_ref_b.log",
+      "gpus": [
+        [
+          0,
+          "GPU-d8a1dabb-8b6a-f197-280c-3b4d660454fd"
+        ],
+        [
+          1,
+          "GPU-edc897bd-9ef8-0dc7-c155-58fb7b92e302"
+        ],
+        [
+          2,
+          "GPU-82c50c16-d915-6604-4f64-0d58873c12ff"
+        ],
+        [
+          3,
+          "GPU-6daf6de7-d7ba-51e4-ac04-25151cfb5d37"
+        ]
+      ],
+      "window_ratio": 1.0628,
+      "window_spread": 0.0609
+    },
+    "ref_s_per_iteration": 16.7171,
+    "cand_s_per_iteration": 8.1025,
+    "ref_spread": 0.0042,
+    "bar": 1.02,
+    "speedup": 2.063197
+  },
+  "correctness": {
+    "gate2": {
+      "status": "INCORRECT",
+      "measured_tier": "N1",
+      "report": "runs/final_official/numerics/compare.json",
+      "errors": 0,
+      "exact_failures": [],
+      "dtype_changes": [],
+      "bitwise": false,
+      "summary": {
+        "thresholds_sha256": "a7459ed5c2190f55e56540a16d8997dff52539599c4aaacd588334dfca2fe631",
+        "errors": 0,
+        "exact_failures": 0,
+        "violations": 17704,
+        "arbitration": 0,
+        "unresolved": 17704,
+        "excluded": 0,
+        "dtype_changes": 0,
+        "precision_mode_changes": 0,
+        "checked": 35834,
+        "bitwise_identical": 18130,
+        "closest": 10,
+        "traced_only_cases": 0,
+        "bitwise_trusted": true
+      }
+    },
+    "gate3": {
+      "seeds": [
+        1001
+      ],
+      "sigma_k": 3.0,
+      "endpoints": {
+        "gen_param_disp_step0": {
+          "state": "within",
+          "mean": -0.0003854110836982727,
+          "sigma_seed": 0.0018222683161341657,
+          "bound": 0.005466804948402497,
+          "mean_in_sigma": -0.21150073251336526,
+          "diffs": [
+            -0.0003854110836982727
+          ]
+        },
+        "critic_param_disp_step0": {
+          "state": "within",
+          "mean": -1.1337921023368835e-05,
+          "sigma_seed": 0.0003053959344582587,
+          "bound": 0.000916187803374776,
+          "mean_in_sigma": -0.0371253174783782,
+          "diffs": [
+            -1.1337921023368835e-05
+          ]
+        },
+        "generator_loss": {
+          "state": "within",
+          "mean": 0.0003551691770553589,
+          "sigma_seed": 0.06778514420600254,
+          "bound": 0.20335543261800762,
+          "mean_in_sigma": 0.005239631503563398,
+          "diffs": [
+            0.0003551691770553589
+          ]
+        },
+        "generator_grad_norm": {
+          "state": "within",
+          "mean": -0.25564226508140564,
+          "sigma_seed": 0.8293467191675142,
+          "bound": 2.488040157502543,
+          "mean_in_sigma": -0.30824534440555273,
+          "diffs": [
+            -0.25564226508140564
+          ]
+        },
+        "dmdtrain_gradient_norm": {
+          "state": "within",
+          "mean": -0.0004210621118545532,
+          "sigma_seed": 0.03083529754322072,
+          "bound": 0.09250589262966216,
+          "mean_in_sigma": -0.013655198600382102,
+          "diffs": [
+            -0.0004210621118545532
+          ]
+        },
+        "critic_loss": {
+          "state": "within",
+          "mean": 0.0009034107904881197,
+          "sigma_seed": 0.007800507546281867,
+          "bound": 0.023401522638845602,
+          "mean_in_sigma": 0.11581436017182407,
+          "diffs": [
+            0.0009034107904881197
+          ]
+        },
+        "critic_grad_norm": {
+          "state": "within",
+          "mean": -0.17201253399252892,
+          "sigma_seed": 0.15450361009890154,
+          "bound": 0.4635108302967046,
+          "mean_in_sigma": -1.1133237202834256,
+          "diffs": [
+            -0.17201253399252892
+          ]
+        },
+        "gen_param_disp_l2": {
+          "state": "within",
+          "mean": 0.0007738023996353149,
+          "sigma_seed": 0.034290658459164985,
+          "bound": 0.10287197537749496,
+          "mean_in_sigma": 0.022565982527188774,
+          "diffs": [
+            0.0007738023996353149
+          ]
+        },
+        "critic_param_disp_l2": {
+          "state": "within",
+          "mean": 0.0007440567016601535,
+          "sigma_seed": 0.004570771853492691,
+          "bound": 0.013712315560478073,
+          "mean_in_sigma": 0.1627857888141131,
+          "diffs": [
+            0.0007440567016601535
+          ]
+        }
+      },
+      "verdict": "equivalent",
+      "report": "runs/final_official/trajectory/traj_report.json"
+    }
+  },
+  "tier": "N1",
+  "inputs_after": {
+    "when": "after",
+    "ok": true,
+    "mismatches": {},
+    "checked": 48,
+    "seconds": 0.1
+  },
+  "cost": {
+    "gpu_hours": 2.336,
+    "gpu_runs": 5,
+    "method": "GPU lock hold time x 4 cards (startup, warmup and failed runs included)"
+  },
+  "finished": "2026-12-08T23:55:18"
+}

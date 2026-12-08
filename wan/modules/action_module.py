@@ -356,8 +356,19 @@ class ActionModule(nn.Module):
                         v_raw.transpose(0, 1).contiguous(),
                     ).transpose(0, 1).contiguous().reshape(1, group_frame_count * S, H * D)
 
-            attn = self.proj_mouse(attn)
-            hidden_states = x + attn
+            if (
+                os.environ.get("FORGEWM_DMD_OPT_ADDMM_RES", "0") == "1"
+                and self.proj_mouse.bias is None
+                and x.is_cuda and x.dtype == attn.dtype == self.proj_mouse.weight.dtype
+            ):
+                hidden_states = torch.addmm(
+                    x.reshape(-1, x.shape[-1]),
+                    attn.reshape(-1, attn.shape[-1]),
+                    self.proj_mouse.weight.t(),
+                ).view_as(x)
+            else:
+                attn = self.proj_mouse(attn)
+                hidden_states = x + attn
         elif self.enable_mouse and mouse_condition is not None:
             hidden_states = rearrange(x, "B (T S) C -> (B S) T C", T=tt, S=th*tw) # 65*272*480 -> 17*(272//16)*(480//16) -> 8670
             B, N_frames, C = mouse_condition.shape
@@ -875,6 +886,18 @@ class ActionModule(nn.Module):
                             # causal=is_causal,
                         )
                 attn = rearrange(attn, 'B L H D -> B L (H D)')
-            attn = self.proj_keyboard(attn)
-            hidden_states = hidden_states + attn
+            if (
+                os.environ.get("FORGEWM_DMD_OPT_ADDMM_RES", "0") == "1"
+                and self.proj_keyboard.bias is None
+                and hidden_states.is_cuda
+                and hidden_states.dtype == attn.dtype == self.proj_keyboard.weight.dtype
+            ):
+                hidden_states = torch.addmm(
+                    hidden_states.reshape(-1, hidden_states.shape[-1]),
+                    attn.reshape(-1, attn.shape[-1]),
+                    self.proj_keyboard.weight.t(),
+                ).view_as(hidden_states)
+            else:
+                attn = self.proj_keyboard(attn)
+                hidden_states = hidden_states + attn
         return hidden_states

@@ -1111,3 +1111,85 @@ def fused_gated_residual(
         BLOCK_M=block_m, BLOCK_C=block_c, num_warps=8,
     )
     return out2.view(B, L, C)
+
+
+# ---------------------------------------------------------------------------
+# 6. Fused WanVAE 5D CL3D RMS_norm + SiLU + Causal Temporal Pad / Tail Copy
+# ---------------------------------------------------------------------------
+
+@triton.jit
+def _vae_rms_silu_cl3d_kernel(
+    X_ptr, G_ptr, B_ptr, TAIL_ptr, OUT_ptr,
+    N_SPATIAL, T_IN, T_LEFT, T_TAIL, C,
+    scale,
+    HAS_BIAS: tl.constexpr,
+    BLOCK_C: tl.constexpr,
+):
+    # Operates on channels_last_3d [1, C, T, H, W] where C is the contiguous inner dim.
+    # Grid = (N_SPATIAL * (T_LEFT + T_IN + T_TAIL),)
+    pid = tl.program_id(0)
+    t_out = pid // N_SPATIAL
+    sp = pid % N_SPATIAL
+    offs_c = tl.arange(0, BLOCK_C)
+    mask = offs_c < C
+    out_ptr = OUT_ptr + pid * C + offs_c
+    if t_out < T_LEFT:
+        tl.store(out_ptr, tl.zeros((BLOCK_C,), dtype=OUT_ptr.dtype.element_ty), mask=mask)
+        return
+    t_rel = t_out - T_LEFT
+    if t_rel >= T_IN:
+        val = tl.load(TAIL_ptr + sp * C + offs_c, mask=mask, other=0.0)
+        tl.store(out_ptr, val, mask=mask)
+        return
+    x = tl.load(X_ptr + (t_rel * N_SPATIAL + sp) * C + offs_c, mask=mask, other=0.0).to(tl.float32)
+    inv_norm = 1.0 / tl.maximum(tl.sqrt(tl.sum(x * x, axis=0)), 1e-12)
+    g = tl.load(G_ptr + offs_c, mask=mask, other=1.0).to(tl.float32)
+    # Match WanVAE RMS_norm intermediate dtype roundings: F.normalize(x) * scale * gamma + bias -> SiLU
+    y = (x * inv_norm).to(OUT_ptr.dtype.element_ty).to(tl.float32)
+    y = (y * scale).to(OUT_ptr.dtype.element_ty).to(tl.float32)
+    y = (y * g).to(OUT_ptr.dtype.element_ty).to(tl.float32)
+    if HAS_BIAS:
+        b = tl.load(B_ptr + offs_c, mask=mask, other=0.0).to(tl.float32)
+        y = (y + b).to(OUT_ptr.dtype.element_ty).to(tl.float32)
+    y = y * tl.sigmoid(y)
+    tl.store(out_ptr, y.to(OUT_ptr.dtype.element_ty), mask=mask)
+
+
+def vae_rms_silu_pad_cl3d(
+    x_cl: torch.Tensor,
+    rms_mod,
+    t_left: int = 2,
+    tail_1f_cl: torch.Tensor = None,
+    t_tail: int = 0,
+) -> torch.Tensor:
+    """Fused RMS_norm + SiLU + causal left zero-pad + steady-state tail copy on CL3D [1, C, T, H, W]."""
+    _, C, T, H, W = x_cl.shape
+    T_out = t_left + T + t_tail
+    out = torch.empty(
+        (1, C, T_out, H, W),
+        device=x_cl.device,
+        dtype=x_cl.dtype,
+        memory_format=torch.channels_last_3d,
+    )
+    g = getattr(rms_mod, "_flat_gamma_cache", None)
+    if g is None or g.device != x_cl.device or g.dtype != rms_mod.gamma.dtype:
+        g = rms_mod.gamma.reshape(C).contiguous()
+        rms_mod._flat_gamma_cache = g
+    has_bias = isinstance(rms_mod.bias, torch.Tensor)
+    if has_bias:
+        b = getattr(rms_mod, "_flat_bias_cache", None)
+        if b is None or b.device != x_cl.device or b.dtype != rms_mod.bias.dtype:
+            b = rms_mod.bias.reshape(C).contiguous()
+            rms_mod._flat_bias_cache = b
+    else:
+        b = g
+    tail_ptr = tail_1f_cl if (t_tail > 0 and tail_1f_cl is not None) else x_cl
+    block_c = triton.next_power_of_2(C)
+    _vae_rms_silu_cl3d_kernel[(T_out * H * W,)](
+        x_cl, g, b, tail_ptr, out,
+        H * W, T, t_left, t_tail, C,
+        float(rms_mod.scale),
+        HAS_BIAS=has_bias, BLOCK_C=block_c,
+        num_warps=4 if block_c <= 256 else 8,
+    )
+    return out

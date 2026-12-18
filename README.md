@@ -3,10 +3,16 @@
 Accelerated **ForgeWM Stage-3 4-Step DMD Distillation** (`configs/stage3_dmd.yaml`: `CausalWanModel` generator + bidirectional `WanModel` `real_score` & `fake_score` with 15-block `ActionModule`, FSDP, 5:1 critic/generator cadence, 4-step Self-Forcing KV-cache rollout on 81-frame 352×640 video latents), optimized with [ResearchBoost-Agent](https://github.com/DAGroup-PKU/ResearchBoost-Agent) against a frozen 4-gate judge.
 
 - **Upstream baseline**: [`asdfo123/ForgeWM`](https://github.com/asdfo123/ForgeWM) @ [`a922c6b`](https://github.com/asdfo123/ForgeWM/commit/a922c6b42d2e1dcfdc367a27a07c0148cb8ed6d8) (`configs/stage3_dmd.yaml`)
-- **Judged candidate commit**: `89fed4c986accb8150bbe237bc4784b7f9ca0676`
+- **Judged candidate commit**: `89fed4c986accb8150bbe237bc4784b7f9ca0676` *(preserved verbatim in git history; a subsequent commit on `main` adds a `torch.is_grad_enabled()` guard to `crossattn_cache` in `wan/modules/model.py` for `gradient_checkpointing: false` safety without affecting the shipped `gradient_checkpointing: true` path, plus documentation updates)*
 - **Official A-B-A speedup (4× NVIDIA H20, 96 GB)**: **`2.06×`** (`16.7171 → 8.1025 s/iter`, exact **`2.0632×`**, `ref_a = 16.7522 s`, `ref_b = 16.6819 s`, spread `0.42%`, exact `exit_flags` stream match)
-- **4× NVIDIA H20 E2E validation (25 steps = 5 full DMD cycles + checkpoint save/reload)**: **`2.06×`** steady-state step time (`17.9657 → 8.7406 s/iter`, exact `2.0554×`), **`1.52×`** total wall-clock incl. full FSDP save (`638.92 → 419.71 s`), `generator_loss` Pearson `r = 0.999058`, `dmdtrain_gradient_norm` `r = 0.998863`, `critic_loss` `r = 0.994867`, `1,114/1,114` tensors strictly reloaded (`rel L2 = 0.000133` / `0.0133%`)
-- **Correctness**: **PASS (`Tier N1`)** on all 4 frozen gates — Gate 0 AST/config intact, Gate 2 `0` exact failures / `0` dtype changes across `35,834` recorded tensors (`generator` + `fake_score`), Gate 3 20-step paired deterministic trajectory (4 full 5:1 DMD cycles) `verdict = equivalent` with all 9 endpoints within `0.01σ–1.11σ` vs `±3.0σ` bound. With all `FORGEWM_DMD_OPT_*` switches unset, the candidate is **100% bitwise identical (`Tier N0`, `35,834/35,834`)** to upstream.
+- **4× NVIDIA H20 E2E validation (25 steps = 5 full DMD cycles + checkpoint save/reload)**: **`2.06×`** steady-state step time (`17.9657 → 8.7406 s/iter`, exact `2.0554×`), **`1.52×`** total wall-clock incl. full FSDP save (`638.92 → 419.71 s`), `generator_loss` Pearson `r = 0.999058`, `dmdtrain_gradient_norm` `r = 0.998863`, `critic_loss` `r = 0.994867`, `1,114/1,114` tensors strictly reloaded (`rel L2 = 0.000133` / `0.0133%`, global update cosine = `0.5907`)
+- **Correctness**: **PASS (`Tier N1`)** on the frozen 4-gate judge — Gate 0 AST/config intact; **Gate 2 reported `INCORRECT` (`17,704 / 35,834` tensors over threshold, `18,130` bitwise identical, `0` errors, `0` exact failures, `0` dtype changes)** across `generator` + `fake_score`, so acceptance passes via **Gate 3 (`Tier N1`)**: 20-step paired trajectory (4 full 5:1 DMD cycles) `verdict = equivalent` with all 9 endpoints within `0.01σ–1.11σ` vs `±3.0σ` bound. With all `FORGEWM_DMD_OPT_*` switches unset, the recorded Gate 2 run is **bitwise identical (`Tier N0`, `35,834/35,834`)** to upstream.
+
+> **Important — Memory Trade-off, FA3 Gain Attribution & Validation Caveats**
+> - **GPU VRAM (`>80 GB` required for shipped switches):** Reducing `fake_score` gradient checkpointing and enabling `SHARD_GRAD_OP` raises peak reserved VRAM from `69.07 GiB` (reference) to **`~94–95 GiB`** (`93.73 GiB` on 4× H20; `94.7 GiB` in independent 4× L20X verification). **This configuration requires `>80 GB` GPUs** and will not fit on 80 GB GPUs (e.g., A100/H100 80 GB) without re-enabling more checkpointing (lowering `FORGEWM_DMD_OPT_FAKE_FULL_SAVE_BLOCKS`) or keeping `FULL_SHARD` (`FORGEWM_DMD_OPT_SHARD_GRAD_OP=0`).
+> - **FA3 Hopper device-name check (`~1.16×` on H20):** Roughly **`1.16×`** of the H20 speedup (`13.2727 → 11.4793 s/iter`, `1.259× → 1.455×` in Round 4) comes from fixing upstream's narrow Hopper device-name check in `wan/modules/attention.py:13` (`"h100" in device_name or "hopper" in device_name`, which missed SM90 `NVIDIA H20`) and dispatching uniform-length calls directly to `flash_attn_func` (`FORGEWM_DMD_OPT_FA3_H20=1`). On H100 (where upstream already enables FA3), that `~1.16×` component would not apply.
+> - **Numerical equivalence & determinism:** Gate 2 is `INCORRECT` (`17,704` tensors over threshold), so correctness is established statistically at **Tier N1** (Gate 3), not bitwise identity. Individual fused Triton kernels avoid atomics, but **full candidate runs are not strictly deterministic** and can vary slightly across identical deterministic reruns. In independent 4× L20X review checks (1 seed, no generation-quality eval), a step-0 generator-gradient gap (`cos 0.65–0.88` vs ref) matched switching only the unmodified reference VAE from BF16 to FP32 (`cos 0.63–0.85`), consistent with BF16 VAE rounding sensitivity.
+> - **EMA not exercised:** `configs/stage3_dmd.yaml` sets `ema_weight: 0.99` with **`ema_start_step: 200`**, so EMA weight updates were **not exercised** in the 20-step Gate 3 judge trajectory, the 25-step A-B-A timing run, or the 25-step E2E validation run.
 
 ---
 
@@ -15,9 +21,11 @@ Accelerated **ForgeWM Stage-3 4-Step DMD Distillation** (`configs/stage3_dmd.yam
 | Metric | Upstream (`a922c6b`) | Faster-ForgeWM-DMD (`89fed4c`) | Delta / Ratio |
 |---|---:|---:|---:|
 | Steady-state step time (4× H20, official A-B-A) | `16.7171 s/iter` | **`8.1025 s/iter`** | **`2.0632×`** (`-51.5%`) |
-| Peak GPU memory alloc / reserved (4× H20) | `59.53 / 69.07 GiB` | `69.74 / 93.73 GiB` | Fits 96 GB H20 |
+| Peak GPU memory alloc / reserved (4× H20) | `59.53 / 69.07 GiB` | **`69.74 / 93.73 GiB`** (`94.7 GiB` on L20X) | **`>80 GB` GPU required** (won't fit 80 GB GPUs) |
 | Steady-state step time (4× H20 E2E, 25 steps) | `17.9657 s/iter` | **`8.7406 s/iter`** | **`2.0554×`** (`-51.3%`) |
 | Total 25-step wall-clock incl. FSDP save (4× H20) | `638.92 s` | **`419.71 s`** | **`1.5223×`** (`-34.3%`) |
+| Step-25 generator checkpoint parity (4× H20 E2E, `1,114` tensors) | Reference | `rel L2 = 0.0133%`, `update cos = 0.5907` | Strict reload PASS (`0` NaN/Inf) |
+| Gate 2 (2-step tensor comparison, `35,834` tensors) | Reference | `18,130` bitwise / `17,704` over threshold | `INCORRECT` (`0` exact/dtype fails → Gate 3) |
 | Frozen Gate 3 trajectory (20 steps, 9 endpoints) | Reference (`±3.0σ`) | **`0.005σ – 1.113σ`** | **PASS (`N1`, `equivalent`)** |
 | Default-off parity (`FORGEWM_DMD_OPT_*` unset) | Reference | **`35,834 / 35,834`** | **PASS (`N0`, bitwise)** |
 
@@ -66,8 +74,8 @@ All optimizations are strictly opt-in via environment variables (listed in [`con
 | `FORGEWM_DMD_OPT_FSDP_HOLD` | `1` | Keep FSDP flat params unsharded across 24-pass Self-Forcing rollouts & CFG (`utils/fsdp_hold.py`) |
 | `FORGEWM_DMD_OPT_SHARD_GRAD_OP` | `1` | ZeRO-2 (`SHARD_GRAD_OP`) sharding for trainable `generator` and `fake_score` |
 | `FORGEWM_DMD_OPT_FSDP_PREFETCH` | `1` | Enable FSDP `forward_prefetch=True` |
-| `FORGEWM_DMD_OPT_NO_SYNC` | `1` | Host KV cache indices eliminating ~15,660 GPU `.item()` syncs + upstream FSDP `crossattn_cache` persistence fix |
-| `FORGEWM_DMD_OPT_FA3_H20` | `1` | Enable SM90 FlashAttention-3 on NVIDIA H20 + direct `flash_attn_func` fast path (`wan/modules/attention.py`) |
+| `FORGEWM_DMD_OPT_NO_SYNC` | `1` | Host KV cache indices eliminating ~15,660 GPU `.item()` syncs + persistent FSDP `crossattn_cache` (guarded to `no_grad` only) |
+| `FORGEWM_DMD_OPT_FA3_H20` | `1` | Fix upstream Hopper device-name check (`wan/modules/attention.py:13`) to enable SM90 FA3 on H20 + direct `flash_attn_func` fast path (`~1.16×` of H20 gain) |
 | `FORGEWM_DMD_OPT_ACTION_ATTN` | `1` | Dense keyboard attention reshape + deterministic Triton `tiny_seq_attn` for mouse (`wan/modules/action_attn_triton.py`) |
 | `FORGEWM_DMD_OPT_FUSED_OPS` | `1` | Fused deterministic Triton FP32 3D/1D RoPE, QK-RMSNorm, ActionModule ops, AdaLN, and gated residual (`wan/modules/fused_ops_triton.py`) |
 | `FORGEWM_DMD_OPT_ADDMM_RES` | `1` | `torch.addmm` residual fusion in `ActionModule` |
@@ -107,14 +115,44 @@ torchrun --nproc-per-node=4 train.py \
 
 ### 3. Run the Frozen 4-Gate Judge
 
-```bash
-# Verify frozen judge manifest integrity (CPU only)
-sha256sum -c judge.sha256
+> **Why `bench/bench.json` is kept byte-frozen:** `bench/bench.json` is hashed into [`judge.sha256`](judge.sha256) and `evaluator_sha256` (and `bench/bench.py` hashes every `.py`/`.json`/`.yaml` file inside `bench/` outside `ref/`). To preserve automated `verify_case.py` `8/8 PASS` verification against the submitted evidence, `bench/bench.json` is left untouched and a portable template without machine-specific paths (including `python`, `extra_pythonpath`, and `nsys`) is provided at [`configs/bench.example.json`](configs/bench.example.json).
 
-# Run timing-only or full check on the judged commit (4 GPUs)
-CUDA_VISIBLE_DEVICES=0,1,2,3 python3 bench/bench.py check \
-  --tree . --out runs/repro_check --config configs/faster_forgewm_dmd_switches.json
-```
+To reproduce the 4-GPU judge on another machine:
+
+1. **Check out the frozen upstream reference** at `targets/forgewm/reference`:
+   ```bash
+   git clone https://github.com/asdfo123/ForgeWM targets/forgewm/reference
+   git -C targets/forgewm/reference checkout a922c6b42d2e1dcfdc367a27a07c0148cb8ed6d8
+   ```
+2. **Verify committed judge hashes (CPU only, before modifying local files):**
+   ```bash
+   sha256sum -c judge.sha256
+   ```
+3. **Create a local `bench/bench.json` from the portable template** (in a local working copy — `bench/bench.py` resolves `torchrun` as `Path(python).parent / "torchrun"`):
+   ```bash
+   cp configs/bench.example.json bench/bench.json
+   python3 -c 'import json, shutil, sys; p="bench/bench.json"; d=json.load(open(p)); d["python"]=sys.executable; d["nsys"]=shutil.which("nsys") or "nsys"; json.dump(d, open(p,"w"), indent=2)'
+   ```
+4. **Re-freeze local input fingerprints (`freeze-inputs`):** Because [`task/formulation.json`](task/formulation.json) pins files larger than `400 MiB` by `size:mtime_ns`, another machine's copied weights/LMDB shards will differ in `mtime_ns` (and editing `bench/bench.json` changes `evaluator_sha256`). Run:
+   ```bash
+   python3 bench/bench.py freeze-inputs
+   ```
+   *(Note: this overwrites `task/formulation.json` and `judge.sha256` for your local rerun; do not commit those overwritten files over the original audit manifest. Also note that `bench/records/ref/` commits the frozen JSON manifests only; full Gate 2 reruns require generating the companion binary `.pt` sketch payloads once via `numerics record`.)*
+5. **Run timing, standard check, or final A-B-A check (4 GPUs):**
+   ```bash
+   # Timing-only or standard check
+   CUDA_VISIBLE_DEVICES=0,1,2,3 python3 bench/bench.py time \
+     --tree . --out runs/repro_time --config configs/faster_forgewm_dmd_switches.json
+
+   CUDA_VISIBLE_DEVICES=0,1,2,3 python3 bench/bench.py check \
+     --tree . --out runs/repro_check --config configs/faster_forgewm_dmd_switches.json
+
+   # Final live A-B-A check (--final is intentionally refused unless task/final-evaluation exists)
+   touch task/final-evaluation
+   CUDA_VISIBLE_DEVICES=0,1,2,3 python3 bench/bench.py check --final \
+     --tree . --out runs/repro_final --config configs/faster_forgewm_dmd_switches.json
+   rm -f task/final-evaluation
+   ```
 
 ### 4. Automated Case Verification (CPU Only)
 
@@ -131,8 +169,9 @@ python3 scripts/verify_case.py \
 
 ## Repository Layout
 
-- `wan/modules/`, `trainer/`, `utils/`, `pipeline/`, `model/`: Optimized ForgeWM Stage-3 DMD source tree (judged commit `89fed4c986accb8150bbe237bc4784b7f9ca0676` is preserved verbatim in git history as parent of the documentation/evidence commit).
+- `wan/modules/`, `trainer/`, `utils/`, `pipeline/`, `model/`: Optimized ForgeWM Stage-3 DMD source tree (judged commit `89fed4c986accb8150bbe237bc4784b7f9ca0676` is preserved verbatim in git history; a subsequent commit on `main` adds the `torch.is_grad_enabled()` guard for `crossattn_cache` in `wan/modules/model.py` plus documentation/wording updates).
 - `configs/faster_forgewm_dmd_switches.json`: Exact switch configuration used for the official `check --final` and 4× H20 E2E runs.
+- `configs/bench.example.json`: Portable `bench.json` template (kept outside `bench/` so `evaluator_sha256` and `judge.sha256` remain unchanged).
 - `judge.sha256`, `numerics/`, `bench/`, `task/`: Frozen 4-gate judge, manifest (24 files), formulation hashes, timing reference, and leave-one-out calibration report.
 - `results/final_official/`: Official A-B-A `check.json`, Gate 3 trajectory recordings, and `traj_report.json`.
 - `results/calibration/`: Legitimate variant (`traj_var_fused_adam`) and negative control (`traj_ctrl_lr110`, `traj_ctrl_no_cfg`) trajectory recordings.

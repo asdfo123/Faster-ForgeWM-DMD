@@ -150,7 +150,7 @@ Command: `bench/bench.py profile --tree targets/forgewm/candidate --out runs/r00
   - Created `wan/modules/action_attn_triton.py`: custom fused deterministic Triton attention kernel (`forgewm::tiny_seq_attn_fwd` / `forgewm::tiny_seq_attn_bwd` with `register_fake` + `register_autograd`), 1 program per `(b, h)`, entire `(Lq, Lk, 64)` problem resident in registers with zero `atomicAdd` in backward.
   - Updated `wan/modules/action_module.py`: dispatched mouse attention (`Lq<=32, Lk<=32, D=64`) to `tiny_seq_attn`, and reshaped keyboard attention (`B=1`) to apply RoPE directly in `[1, T, S, H, D]` layout and call FA3 with `Q=[1, T*S, H, D]`, `K/V=[1, Lk, H, D]` (no `.repeat(880)`, no `T<->S` transposes).
 - **1-GPU unit test & microbenchmark**:
-  - `tiny_seq_attn` determinism: `det=True` (100% bitwise reproducible fwd+bwd), accuracy matches FA2 vs FP32 gold (`2.35e-3` vs `1.90e-3`).
+  - `tiny_seq_attn` determinism: `det=True` (bitwise-reproducible standalone fwd+bwd; full end-to-end training runs may still vary slightly across deterministic reruns), accuracy matches FA2 vs FP32 gold (`2.35e-3` vs `1.90e-3`).
   - `mouse_3x6`: `1.107 ms -> 0.046 ms` (**24.3x faster**); `mouse_22x22`: `0.801 -> 0.098 ms` fwd (**8.2x** vs FA2, **11.3x** vs FA3), `3.420 -> 0.411 ms` fwd+bwd (**8.3x**).
   - Full `ActionModule`: causal 3-frame `3.343 ms -> 1.238 ms` (-5.49 s / 5 steps), bidir fwd+bwd `24.39 ms -> 18.57 ms` (-1.0 s / 5 steps), `out_rel <= 1.54e-3`.
 - **Full 4-gate check (`runs/r05/check/check.json`)** (cumulative R01–R05):
@@ -183,7 +183,7 @@ Command: `bench/bench.py profile --tree targets/forgewm/candidate --out runs/r00
   - Updated `wan/modules/action_attn_triton.py`: added `out_t_first=True` stride output option and direct `no_grad` fast path (skipping `custom_op` dispatch and `LSE` writes).
   - Wired into `wan/modules/model.py` (`WanSelfAttention`, `WanI2VCrossAttention`, `WanAttentionBlock`, `Head`), `wan/modules/causal_model.py` (`CausalWanSelfAttention`, `CausalWanAttentionBlock`, `CausalHead`), `wan/modules/action_module.py` (zero-copy `unfold` windowing, zero-transpose `[T, S, C]` mouse layout, split `mouse_mlp[0]` linear on `L>=8192` eliminating 60.5 MB `torch.cat` + saving 60.5 MB activation/block, fused QK/Q/K norm+RoPE, skip no-op `rearrange`), and `utils/wan_wrapper.py` (GPU-cached float64 scheduler sigmas/timesteps).
 - **1-GPU unit test & microbenchmark**:
-  - Kernel speedups: `qk_norm_rope_22f` **19.6x** no_grad / **8.3x** fwd+bwd; `qk_norm_rope_3f` **10.8x** / **2.4x**; `act_qk_22f` **25.4x** / **6.6x**; `kbd_q_22f` **11.9x** / **6.9x**; `rms_19360` **8.8x** / **5.0x**; `adaln_bidir` **4.2x** / **2.2x**; `gres_bidir` **3.3x** / **1.7x**; 100% deterministic.
+  - Kernel speedups: `qk_norm_rope_22f` **19.6x** no_grad / **8.3x** fwd+bwd; `qk_norm_rope_3f` **10.8x** / **2.4x**; `act_qk_22f` **25.4x** / **6.6x**; `kbd_q_22f` **11.9x** / **6.9x**; `rms_19360` **8.8x** / **5.0x**; `adaln_bidir` **4.2x** / **2.2x**; `gres_bidir` **3.3x** / **1.7x**; atomic-free fixed-order reductions (note: full end-to-end candidate runs can still vary slightly across deterministic reruns).
   - Full `WanAttentionBlock` (22f): `no_grad` `41.19 -> 33.75 ms` (**1.22x**), `fwd+bwd` `129.30 -> 112.84 ms` (**1.15x**), saved activation memory **`2.744 -> 2.205 GiB` (`-0.539 GiB/block`)**, `y_rel = 2.76e-3`.
   - Full `CausalWanAttentionBlock` (3f, `no_grad`): `4.580 -> 3.426 ms` (**1.34x**), `y_rel = 1.37e-3`.
 - **Full 4-gate check (`runs/r06/check/check.json`)** (cumulative R01–R06):

@@ -826,7 +826,12 @@ class WanVAE_(nn.Module):
         }
 
     def encode_first_frame_padded(self, first_frame, num_pixel_frames, scale):
-        """Bitwise-equivalent fast path for encode([first_frame, zeros(num_pixel_frames-1)])."""
+        """Fast path for encode([first_frame, zeros(num_pixel_frames-1)]).
+
+        Dispatches to the cone-of-influence CL3D/Triton N1 path when
+        FORGEWM_DMD_OPT_VAE_CONE=1, or the steady-state zero-padding prefix cache
+        otherwise.
+        """
         if (
             os.environ.get("FORGEWM_DMD_OPT_VAE_CONE", "0") == "1"
             and first_frame.is_cuda

@@ -277,7 +277,18 @@ class WanI2VCrossAttention(WanSelfAttention):
         if crossattn_cache is not None:
             ca_state = crossattn_cache.get("state", None)
             if ca_state is not None:
-                if not ca_state.is_init:
+                if torch.is_grad_enabled():
+                    # Never read or populate the persistent cross-attention K/V
+                    # cache when autograd is enabled: earlier no_grad passes
+                    # store detached K/V (which would silently drop gradients to
+                    # k/v/norm_k/context), and caching live tensors would retain
+                    # or reuse freed autograd graphs across forwards.
+                    if use_fused:
+                        k = fused_wan_rms_norm(self.k(context), self.norm_k.weight, self.norm_k.eps).view(b, -1, n, d)
+                    else:
+                        k = self.norm_k(self.k(context)).view(b, -1, n, d)
+                    v = self.v(context).view(b, -1, n, d)
+                elif not ca_state.is_init:
                     ca_state.is_init = True
                     if use_fused:
                         k = fused_wan_rms_norm(self.k(context), self.norm_k.weight, self.norm_k.eps).view(b, -1, n, d)

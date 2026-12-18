@@ -48,7 +48,9 @@ This document records the frozen judge specification, trajectory calibration, an
 | `ref_b` (upstream `a922c6b`) | `171.899 s` | `161.739 s` | `1.0628` | `16.6819 s` | `185.3 s` | `59.53 / 69.07 GiB` | `f76c7d2b454993a83ae1c44e` |
 
 - **Reference mean**: `16.7171 s/iter` (`ref_spread = 0.42%`, well within `5.0%` `pair_band`; frozen 3-run baseline in [`task/timing_ref.json`](../task/timing_ref.json) was `16.7060 s/iter`, spread `0.83%`).
-- **Official A-B-A speedup**: **`2.063197×`** (`2.06×`, bar `1.02×`).
+- **Official A-B-A speedup**: **`2.063197×`** (`2.06×`, bar `1.02×`). Note that `~1.16×` of this H20 gain (`13.2727 → 11.4793 s/iter` in Round 4) comes from fixing upstream's narrow Hopper device-name check (`wan/modules/attention.py:13`) to enable SM90 FA3 on H20 plus direct `flash_attn_func` dispatch.
+- **Gate 2 (2-step tensor comparison)**: With all switches enabled, Gate 2 reported `status = INCORRECT` (`checked = 35,834`, `bitwise_identical = 18,130`, `violations = 17,704` over threshold, `errors = 0`, `exact_failures = 0`, `dtype_changes = 0`, `precision_mode_changes = 0`), so correctness is adjudicated by Gate 3 (**Tier N1**). With all `FORGEWM_DMD_OPT_*` switches unset (`results/default_off_check.json`), Gate 2 passed as **`Tier N0`** (`35,834 / 35,834` bitwise identical).
+- **EMA scope**: `configs/stage3_dmd.yaml` sets `ema_start_step: 200`, so EMA updates were not exercised during the 20-step Gate 3 trajectory, 25-step timing run, or 25-step E2E run.
 
 ---
 

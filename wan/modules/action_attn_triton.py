@@ -3,8 +3,8 @@
 Designed for ActionModule mouse attention where batch size B*S is large (e.g., 880)
 and sequence lengths Lq, Lk are tiny (1..22) with head_dim D=64, H=16.
 Each Triton program handles a single (b, h) slice completely in registers with no
-K/V outer loop and zero atomicAdd in backward, making both forward and backward
-100% deterministic and ~10x-45x faster than FA2/FA3 128x128 tile kernels on H20.
+K/V outer loop and zero atomicAdd in backward, giving fixed-order (atomic-free)
+forward and backward kernels that are ~10x-45x faster than FA2/FA3 128x128 tile kernels on H20.
 """
 import math
 import os

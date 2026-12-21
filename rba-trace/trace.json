@@ -1,7 +1,7 @@
 {
   "schema": "rba-trace@1",
   "task": "forgewm-stage3-dmd",
-  "exported_at_utc": "2026-12-21T05:07:40Z",
+  "exported_at_utc": "2026-12-21T07:22:18Z",
   "engines": [
     "agy"
   ],
@@ -22,10 +22,10 @@
   },
   "telemetry": {
     "session_count": 1,
-    "llm_requests": 544,
-    "input_tokens": 2460453,
-    "cached_input_tokens": 65220113,
-    "output_tokens": 474125,
+    "llm_requests": 234,
+    "input_tokens": 2465188,
+    "cached_input_tokens": 65731756,
+    "output_tokens": 482373,
     "reasoning_tokens": 0,
     "tool_calls_total": 310,
     "tool_calls_by_name": {
@@ -39,8 +39,8 @@
     "first_timestamp": "2026-12-08T10:45:04+00:00",
     "last_timestamp": "2026-12-08T15:15:35+00:00",
     "elapsed_minutes": 270.52,
-    "raw_kb": 1234.31,
-    "compressed_kb": 291.95
+    "raw_kb": 2314.75,
+    "compressed_kb": 501.25
   },
   "rounds": [
     {
@@ -134,15 +134,15 @@
       "export_file": "sessions/01-agy.sanitized.jsonl.gz",
       "lines_total": 605,
       "lines_parsed": 605,
-      "raw_bytes": 1263933,
-      "compressed_bytes": 298956,
+      "raw_bytes": 2370304,
+      "compressed_bytes": 513282,
       "models": [
         "gemini-4-neon-xhigh"
       ],
-      "llm_requests": 544,
-      "input_tokens": 2460453,
-      "cached_input_tokens": 65220113,
-      "output_tokens": 474125,
+      "llm_requests": 234,
+      "input_tokens": 2465188,
+      "cached_input_tokens": 65731756,
+      "output_tokens": 482373,
       "reasoning_tokens": 0,
       "tool_calls_total": 310,
       "tool_calls_by_name": {
@@ -155,7 +155,8 @@
       },
       "first_timestamp": "2026-12-08T10:45:04+00:00",
       "last_timestamp": "2026-12-08T15:15:35+00:00",
-      "elapsed_minutes": 270.52
+      "elapsed_minutes": 270.52,
+      "source_variant": "transcript_full.jsonl"
     }
   ],
   "artifacts": {
@@ -173,16 +174,16 @@
       "org:keyword": 8,
       "org:share_id": 4,
       "org:username": 4,
-      "path:assets_root": 69,
-      "path:exact": 223,
+      "path:assets_root": 82,
+      "path:exact": 266,
       "path:runner_cfg": 2,
-      "path:session_dir": 122,
+      "path:session_dir": 124,
       "path:session_id": 179,
-      "path:workspace": 314,
+      "path:workspace": 317,
       "runner:cmd": 1,
       "runner:env": 7,
-      "runner:host_label": 36,
-      "runner:script": 122
+      "runner:host_label": 40,
+      "runner:script": 137
     },
     "residual_secret_hits": 0
   }

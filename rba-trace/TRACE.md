@@ -12,9 +12,9 @@
 | **Final check verdict** | `PASS` (`final=True`, tier `N1`, speedup **2.0632×**) |
 | **Frozen `evaluator_sha256`** | `72d1a62febb755d8ba531434220ef59e95a3617c8fbe8666c3d112bf4ac3e2b9` |
 | **Candidate `source_digest`** | `534d1a9a6e4931152b8d9d38a50c2d7d284d385160cace46845b207b0e0341a5` |
-| **Session files exported** | `1` (`291.9 KiB` gzipped from `1234.3 KiB`) |
-| **LLM requests** | `544` |
-| **Tokens (input / cached / output)** | `2,460,453` / `65,220,113` / `474,125` |
+| **Session files exported** | `1` (`501.2 KiB` gzipped from `2314.8 KiB`) |
+| **LLM requests** | `234` |
+| **Tokens (input / cached / output)** | `2,465,188` / `65,731,756` / `482,373` |
 | **Tool calls** | `310` |
 | **Session wall span** | `270.52 min` |
 
@@ -58,5 +58,5 @@
 
 ## Sanitization Audit
 
-- **Redactions applied**: `{"host:cluster_fqdn": 3, "org:keyword": 8, "org:share_id": 4, "org:username": 4, "path:assets_root": 69, "path:exact": 223, "path:runner_cfg": 2, "path:session_dir": 122, "path:session_id": 179, "path:workspace": 314, "runner:cmd": 1, "runner:env": 7, "runner:host_label": 36, "runner:script": 122}`
+- **Redactions applied**: `{"host:cluster_fqdn": 3, "org:keyword": 8, "org:share_id": 4, "org:username": 4, "path:assets_root": 82, "path:exact": 266, "path:runner_cfg": 2, "path:session_dir": 124, "path:session_id": 179, "path:workspace": 317, "runner:cmd": 1, "runner:env": 7, "runner:host_label": 40, "runner:script": 137}`
 - **Residual secret self-check**: `0 hits` (`PASS`)

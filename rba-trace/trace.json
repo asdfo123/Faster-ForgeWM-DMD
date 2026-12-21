@@ -1,0 +1,189 @@
+{
+  "schema": "rba-trace@1",
+  "task": "forgewm-stage3-dmd",
+  "exported_at_utc": "2026-12-21T05:07:40Z",
+  "engines": [
+    "agy"
+  ],
+  "models": [
+    "gemini-4-neon-xhigh"
+  ],
+  "final_verdict": {
+    "status": "PASS",
+    "final": true,
+    "speedup": 2.063197,
+    "reference_s_per_iter": null,
+    "candidate_s_per_iter": null,
+    "measured_tier": "N1",
+    "verdict": null,
+    "evaluator_sha256": "72d1a62febb755d8ba531434220ef59e95a3617c8fbe8666c3d112bf4ac3e2b9",
+    "source_digest": "534d1a9a6e4931152b8d9d38a50c2d7d284d385160cace46845b207b0e0341a5",
+    "peak_memory": null
+  },
+  "telemetry": {
+    "session_count": 1,
+    "llm_requests": 544,
+    "input_tokens": 2460453,
+    "cached_input_tokens": 65220113,
+    "output_tokens": 474125,
+    "reasoning_tokens": 0,
+    "tool_calls_total": 310,
+    "tool_calls_by_name": {
+      "read_file": 122,
+      "run_command": 89,
+      "edit_file": 60,
+      "write_file": 27,
+      "update_steps": 8,
+      "manage_task": 4
+    },
+    "first_timestamp": "2026-12-08T10:45:04+00:00",
+    "last_timestamp": "2026-12-08T15:15:35+00:00",
+    "elapsed_minutes": 270.52,
+    "raw_kb": 1234.31,
+    "compressed_kb": 291.95
+  },
+  "rounds": [
+    {
+      "index": 1,
+      "heading": "Hardware & Environment Summary",
+      "outcome": "note",
+      "max_mentioned_speedup": 4.0
+    },
+    {
+      "index": 2,
+      "heading": "Round 0: Baseline Profiling (`runs/r00/profile`)",
+      "outcome": "baseline",
+      "max_mentioned_speedup": 60.0
+    },
+    {
+      "index": 3,
+      "heading": "Fast-Path Inventory",
+      "outcome": "failed_or_reverted",
+      "max_mentioned_speedup": null
+    },
+    {
+      "index": 4,
+      "heading": "Round 1: Causal Steady-State VAE Zero-Padding Cache (`FORGEWM_DMD_OPT_VAE_FAST=1`)",
+      "outcome": "pass",
+      "max_mentioned_speedup": 4.01
+    },
+    {
+      "index": 5,
+      "heading": "Round 2: Sub-Block & Partial Gradient Checkpointing for `fake_score` (`FORGEWM_DMD_OPT_GRAD_CKPT=1`)",
+      "outcome": "failed_or_reverted",
+      "max_mentioned_speedup": 30.0
+    },
+    {
+      "index": 6,
+      "heading": "Round 3: FSDP Multi-Forward Hold, Frozen `real_score` BF16, Host KV Indices & CrossAttn Cache Fix (`REAL_BF16 + FSDP_HOLD + NO_SYNC`)",
+      "outcome": "failed_or_reverted",
+      "max_mentioned_speedup": 1.25867
+    },
+    {
+      "index": 7,
+      "heading": "Round 4: SM90 FlashAttention-3 on H20 + Direct `flash_attn_func` (`FORGEWM_DMD_OPT_FA3_H20=1`)",
+      "outcome": "pass",
+      "max_mentioned_speedup": 1.45532
+    },
+    {
+      "index": 8,
+      "heading": "Round 5: `ActionModule` Dense Keyboard Attention & Deterministic Triton Tiny-Seq Mouse Attention (`FORGEWM_DMD_OPT_ACTION_ATTN=1`)",
+      "outcome": "pass",
+      "max_mentioned_speedup": 24.3
+    },
+    {
+      "index": 9,
+      "heading": "Round 6: Fused Deterministic Triton Ops (`FORGEWM_DMD_OPT_FUSED_OPS=1`)",
+      "outcome": "failed_or_reverted",
+      "max_mentioned_speedup": 25.4
+    },
+    {
+      "index": 10,
+      "heading": "Round 7: FSDP `SHARD_GRAD_OP` + `forward_prefetch` + Fused `AdamW` + Activation-Memory Tuning (`FORGEWM_DMD_OPT_SHARD_GRAD_OP=1`, `FORGEWM_DMD_OPT_FSDP_PREFETCH=1`, `FORGEWM_DMD_OPT_FUSED_OPTIM=1`, `FORGEWM_DMD_OPT_FAKE_FULL_SAVE_BLOCKS=14`, `PYTORCH_ALLOC_CONF=expandable_segments:True`)",
+      "outcome": "failed_or_reverted",
+      "max_mentioned_speedup": 3.0
+    },
+    {
+      "index": 11,
+      "heading": "Round 8: Exact Cone-of-Influence `CL3D` Triton `WanVAE` & `ActionModule` `addmm` Residual Fusion (`FORGEWM_DMD_OPT_VAE_CONE=1`, `FORGEWM_DMD_OPT_ADDMM_RES=1`)",
+      "outcome": "pass",
+      "max_mentioned_speedup": 6.3
+    },
+    {
+      "index": 12,
+      "heading": "Round 9: Zero-Copy Strided AdaLN/Gate Views & Direct-to-`kv_cache` K/V Writes (`FORGEWM_DMD_OPT_ZERO_COPY=1`)",
+      "outcome": "pass",
+      "max_mentioned_speedup": 3.2
+    },
+    {
+      "index": 13,
+      "heading": "Final Verification & Summary",
+      "outcome": "note",
+      "max_mentioned_speedup": 2.063922
+    },
+    {
+      "index": 14,
+      "heading": "Summary Table",
+      "outcome": "note",
+      "max_mentioned_speedup": 2.0639
+    }
+  ],
+  "sessions": [
+    {
+      "engine": "agy",
+      "export_file": "sessions/01-agy.sanitized.jsonl.gz",
+      "lines_total": 605,
+      "lines_parsed": 605,
+      "raw_bytes": 1263933,
+      "compressed_bytes": 298956,
+      "models": [
+        "gemini-4-neon-xhigh"
+      ],
+      "llm_requests": 544,
+      "input_tokens": 2460453,
+      "cached_input_tokens": 65220113,
+      "output_tokens": 474125,
+      "reasoning_tokens": 0,
+      "tool_calls_total": 310,
+      "tool_calls_by_name": {
+        "read_file": 122,
+        "run_command": 89,
+        "edit_file": 60,
+        "write_file": 27,
+        "update_steps": 8,
+        "manage_task": 4
+      },
+      "first_timestamp": "2026-12-08T10:45:04+00:00",
+      "last_timestamp": "2026-12-08T15:15:35+00:00",
+      "elapsed_minutes": 270.52
+    }
+  ],
+  "artifacts": {
+    "work_log": "WORK_LOG.md",
+    "final_check": "../results/final_official/check.json",
+    "final_pointer": "FINAL.json",
+    "sessions": [
+      "sessions/01-agy.sanitized.jsonl.gz"
+    ],
+    "judge_manifest": "../judge.sha256"
+  },
+  "redaction_report": {
+    "counts": {
+      "host:cluster_fqdn": 3,
+      "org:keyword": 8,
+      "org:share_id": 4,
+      "org:username": 4,
+      "path:assets_root": 69,
+      "path:exact": 223,
+      "path:runner_cfg": 2,
+      "path:session_dir": 122,
+      "path:session_id": 179,
+      "path:workspace": 314,
+      "runner:cmd": 1,
+      "runner:env": 7,
+      "runner:host_label": 36,
+      "runner:script": 122
+    },
+    "residual_secret_hits": 0
+  }
+}
